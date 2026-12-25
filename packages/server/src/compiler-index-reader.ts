@@ -12,7 +12,7 @@
  *   G <line> <column> <kind> <id> <name>                a use it may have only guessed: a message to an `id` or \`super\`
  *   U <line> <column> <kind> <id> <name>                a function's name without a call: one handed over (\`every(ring)\`)
  *   V <line> <column> <kind> <id> <name>                a call of a virtual C++ method
- *   O <id> <id>                                     the first overrides or implements the second
+ *   O <id> <id>                                         the first overrides or implements the second
  * Only what the index's units name is read: records left behind by an older build are not. A header is in the unit of
  * every file that includes it: its record is printed the first time, and after that only the line that names it.
  */

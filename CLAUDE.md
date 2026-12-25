@@ -53,7 +53,7 @@ npm run build        # viewer bundle (the server serves packages/viewer/dist)
 npm run preview      # whole app with a scripted Claude, on a copy of the care-app fixture
 npm run illume -- "<question>" --repo <dir>   # the real thing (uses Claude)
 npm run illume -- check <map-id> --repo <dir> # re-check a saved map (exit 1 if a claim fails)
-npm run illume -- compile --repo <dir>        # build its Swift code, so the compiler settles calls (runs its build scripts)
+npm run illume -- compile --repo <dir>        # build its Swift, C, C++ or Objective-C, so the compiler settles calls (runs its build scripts)
 
 npm test -w @illuminate/core -- test/check.test.ts      # one file
 npm test -w @illuminate/server -- -t "<test name>"      # one test by name
