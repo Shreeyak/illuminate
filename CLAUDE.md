@@ -127,7 +127,7 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   as one (`bodyOf`, `partsOf` in `check.ts`), so a box may name either, and a class in a header has its methods wherever
   they are written. Compared with clang's index on open-source projects: of the calls written in leveldb 96% are linked,
   4% are a `maybe` and none are missing, and 99.6% of the links agree; AFNetworking and SDWebImage are within a few
-  points of that; in template-heavy spdlog 63% are linked and 9% missing.
+  points of that; in template-heavy spdlog 63% are linked and 9% missing, or 43% and 29% with the fmt library it bundles.
 - **Between Swift and Objective-C or C** (`facts/src/facts/swift-objc.ts`; `inC` in `swift-link.ts`, `inSwift` in
   `c-family-link.ts`): the compiler renames what one side calls on the other (`sellLoaf:` is `sell(_:)`, `bake(loaf:)` is
   `bakeWithLoaf:`). `isSelector` says whether a call and a selector can be the same by those rules, so such a call is
