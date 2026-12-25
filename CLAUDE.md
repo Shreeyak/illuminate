@@ -112,7 +112,7 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   and on a map of a change such an arrow goes by its lines. What the grammar can't read is blanked before parsing
   (`readable`). A second overload of a name in a file carries its labels (`Oven.init(racks:)`), so the
   checker pairs overloads by signature when it compares with a commit. There is no language server (asking the compiler
-  is the person's choice, see The Swift compiler): the grammar loads with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
+  is the person's choice, see The compiler): the grammar loads with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
   (`node --liftoff-only` avoids that; the flag does nothing once Node is running).
 - **C, C++ and Objective-C** (`facts/src/facts/c-family.ts`, `objc.ts`, `c-family-link.ts`): one grammar (C++) reads them
   all. Neither tree-sitter's C++ nor its Objective-C grammar reads a `.mm` file, so `readObjc` first swaps what is only
@@ -128,19 +128,24 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   they are written. Compared with clang's index on open-source projects: of the calls written in leveldb 96% are linked,
   4% are a `maybe` and none are missing, and 99.6% of the links agree; AFNetworking and SDWebImage are within a few
   points of that; in template-heavy spdlog 63% are linked and 9% missing.
-- **The Swift compiler** (`server/src/compiler.ts`, `swift-index-reader.ts`, `facts/src/facts/swift-index.ts`,
-  `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for calls the code alone can't settle. An arrow the
-  checker marks `askCompiler` offers it in its bubble, which shows what would run before a second click runs it
-  (`POST /api/compiler`, only one of the builds `swiftBuilds` lists; one at a time). It builds with `swift build` or
-  `xcodebuild`, unsigned, and reads the index the compiler leaves with a small C program that the toolchain's own clang
-  compiles (source in the package as text, so there is no native dependency). What it says is saved per file with the
-  hash of what was compiled in `~/.cache/illuminate/swift/<hash of the repo's path>/`, outside the repo so results can't
+- **The compiler** (`server/src/compiler.ts`, `compile-commands.ts`, `compiler-index-reader.ts`,
+  `facts/src/facts/compiler-index.ts`, `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for Swift, C, C++
+  and Objective-C calls the code alone can't settle. An arrow the checker marks `askCompiler` offers it in its bubble,
+  which shows what would run before a second click runs it (`POST /api/compiler`, only one of the builds `buildsIn`
+  lists; one at a time). It builds with `swift build` or `xcodebuild`, unsigned; for a CMake project it runs `cmake`
+  alone, and for that or a `compile_commands.json` it then has clang read each file (`-fsyntax-only`, 8 at a time), which
+  takes seconds where a build takes minutes. All of them leave the same index, in which a call from Swift to
+  Objective-C has the same id on both sides. A small C program that the toolchain's own clang compiles reads it (source
+  in the package as text, so there is no native dependency). What it says is saved per file with the
+  hash of what was compiled in `~/.cache/illuminate/builds/<hash of the repo's path>/`, outside the repo so results can't
   arrive in a commit; deleting that folder only means building again. `factsFor` in `check.ts` adds it to the facts
   while the files on both ends of a call are still as compiled: a call only the compiler shows is confirmed with the
   proof `compiler`, one it says goes elsewhere is not confirmed and says where, and a call to a protocol stays matched
-  by name, since which type runs isn't known until then. It rules nothing out in a function with `#if`, whose other side
-  wasn't compiled, nor from a build that failed (`partial`): the compiler indexes code with errors in it too, without the
-  calls it couldn't work out. A new overload in a third file can change what a call means without changing either end; that isn't
+  by name, since which type runs isn't known until then. It rules a call out only when it says what is meant at every
+  place the caller writes that name, so not where `#if` left code out, in most macros, or in a template it hasn't worked
+  out; and never a C++ constructor (`std::make_shared<Oven>(3)` names only the type), an Objective-C method (any class can
+  have it), or anything in a file whose build failed (`partial`): the compiler indexes code with errors in it too, without
+  the calls it couldn't work out. A new overload in a third file can change what a call means without changing either end; that isn't
   noticed until the next build. On a map of a change, a call only the compiler shows goes by its lines, since only one
   version was compiled. The page checks its map again when a build ends. Building may write `Package.resolved` in the
   repo; `keepResolved` puts it back. An Xcode scheme is built without its tests, so test files stay unsettled there.

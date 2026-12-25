@@ -3,10 +3,12 @@
 // No model calls. Every language but TS/JS needs `initTreeSitter()` to have been awaited once.
 import {
   DEFAULT_IGNORE,
+  calledAs,
   carryResolver,
   createFactsIndex,
   fileExistsIn,
   findFetchSites,
+  isCompiled,
   listRepoFiles,
   matchRoute,
   matchesAny,
@@ -38,7 +40,7 @@ export type ProposalCheck = { kind: Proposal['kind']; state: 'pending' | 'done' 
 /**
  * `fact`: the extracted code facts back the claim. `text`: the cited lines say what the claim says. `name`: the cited
  * line calls something of that name, and the facts can't tell for certain that it is this one. `compiler`: only the
- * Swift compiler shows it, from the last build the person asked for (`compiled.ts`).
+ * compiler shows it, from the last build the person asked for (`compiled.ts`).
  */
 export type Proof = 'fact' | 'text' | 'name' | 'compiler';
 export type EvidenceCheck = { file: string; line: number; ok: boolean; foundAt: number | null; reason: string | null };
@@ -55,7 +57,7 @@ export type ClaimCheck = {
   reasons: string[];
   proposal?: ProposalCheck;
   change?: ChangeCheck;
-  /** A Swift call the facts can't settle, and the compiler could if the person lets illuminate build the code as it is now. */
+  /** A Swift, C, C++ or Objective-C call the facts can't settle, and the compiler could if the person lets illuminate build the code as it is now. */
   askCompiler?: true;
 };
 /** What a map of a change is compared with. `commit` is null when `ref` names no commit in this repo. */
@@ -160,7 +162,7 @@ export function settledProposals(report: CheckReport): { id: string; what: 'box'
 }
 
 /**
- * Facts per file, extracted on demand and cached for one check. What the Swift compiler said is part of them wherever
+ * Facts per file, extracted on demand and cached for one check. What the compiler said is part of them wherever
  * the source is still what it compiled, in either version.
  */
 function factsFor(repo: RepoReader, exists: Exists, base?: BaseReader) {
@@ -430,16 +432,9 @@ function mayCall(facts: Facts, from: string, to: string): boolean {
   return facts.partsOf(from).some((p) => facts.get(fileOf(p))?.maybe?.some((m) => within(m.from, p) && (m.to === to || m.to === body)));
 }
 
-/**
- * Whether a line cited in the caller's code has the called function's name; for an initialiser, its type's does too. An
- * Objective-C method is named by the first word of its selector (`ring:times:`), or, when it sets a property, by that.
- */
+/** Whether a line cited in the caller's code has a word that a call to that function is written with. */
 function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
-  const path = to.slice(to.indexOf('#') + 1).replace(/~\d+$/, '').replace(/\([^)]*\)$/, '').split('.');
-  const own = path.at(-1)!;
-  const names = own === 'init' ? path.slice(-2) : [own.replace(/:.*$/, '')];
-  const property = /^set(\p{Lu})([^:]*):$/u.exec(own);
-  if (property) names.push(property[1]!.toLowerCase() + property[2]!, property[1]! + property[2]!);
+  const names = calledAs(to);
   const files = facts.partsOf(from).map(fileOf);
   return evidence.some((x) => {
     if (!files.includes(x.file) || x.foundAt === null) return false;
@@ -468,16 +463,16 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     const reaches = [to.symbol, facts.bodyOf(to.symbol)];
     const made = facts.callsFrom(from.symbol, reaches.map(fileOf)).filter((c) => reaches.includes(c.to));
     if (made.length) return result(evidence, reasons, made.every((c) => c.confidence === 'typed') ? 'compiler' : 'fact');
-    const goes = facts.compiled.ruledOut(from.symbol, to.symbol);
+    const goes = facts.compiled.ruledOut(facts.bodyOf(from.symbol), reaches[1]!);
     if (goes) {
-      reasons.push(`the Swift compiler says ${from.symbol} calls ${goes.length ? goes.join(' and ') : 'something outside this repo'} by that name, not ${to.symbol}`);
+      reasons.push(`the compiler says ${from.symbol} calls ${goes.length ? goes.join(' and ') : 'something outside this repo'} by that name, not ${to.symbol}`);
       return result(evidence, reasons, 'compiler');
     }
     // A call the facts can't follow is not a missing call: the cited line has to show it instead.
     const may = mayCall(facts, from.symbol, to.symbol);
-    const [fromFile, toFile] = [fileOf(from.symbol), fileOf(to.symbol)];
+    const [fromFile, toFile] = [fileOf(facts.bodyOf(from.symbol)), fileOf(reaches[1]!)];
     // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler.
-    const ask = (may || !isAddition(e)) && [fromFile, toFile].every((f) => f.endsWith('.swift') && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
+    const ask = (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
     const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }) });
     if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol)) return unsure('name');
     reasons.push(may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);

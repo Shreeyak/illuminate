@@ -34,6 +34,8 @@ export const treeSitterLang = (path: string): TreeSitterLang | null => {
   const dot = path.lastIndexOf('.');
   return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? (isCFamily(path) ? 'c' : null);
 };
+/** Whether a file is in a language whose compiler can be asked what its calls reach (`compiler-index.ts`). */
+export const isCompiled = (path: string) => ['swift', 'c'].includes(treeSitterLang(path) ?? '');
 
 let parsers: Partial<Record<TreeSitterLang, Parser>> | null = null;
 let loading: Promise<void> | null = null;

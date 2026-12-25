@@ -1,4 +1,4 @@
-// What the Swift compiler said about this repo's calls, kept from the last build the person asked illuminate for (the
+// What the compiler said about this repo's calls, kept from the last build the person asked illuminate for (the
 // server's `compiler.ts` makes it). The checker only reads it, and only for source that is still what was compiled: a
 // file that changed since goes back to what its code alone shows. It is kept outside the repo, with illuminate's other
 // caches, so it can't arrive with somebody else's commit.
@@ -13,7 +13,7 @@ export type SavedCompile = { version: typeof VERSION; root: string; /** When it 
 
 /** Where builds for this repo go, and what was read from them. */
 export const compilerDir = (root: string) =>
-  path.join(os.homedir(), '.cache', 'illuminate', 'swift', crypto.createHash('sha256').update(fs.realpathSync(root)).digest('hex').slice(0, 16));
+  path.join(os.homedir(), '.cache', 'illuminate', 'builds', crypto.createHash('sha256').update(fs.realpathSync(root)).digest('hex').slice(0, 16));
 const fileFor = (root: string) => path.join(compilerDir(root), 'calls.json');
 
 const cache = new Map<string, { stamp: string; saved: SavedCompile | null }>();
@@ -89,7 +89,7 @@ export function compiledFor(root: string, text: (file: string) => string | null)
     couldTell: (from: string, to: string) => ![from, to].every((f) => fresh(f) && !load()!.files[f]!.partial),
     /** The facts of a file with the compiler's calls added (confidence `typed`), and the ones it says are wrong left out. */
     merge(own: FileFacts): FileFacts {
-      if (!own.path.endsWith('.swift') || !fresh(own.path)) return own;
+      if (!fresh(own.path)) return own;
       const said = load()!.files[own.path]!;
       const still = (list: { from: string; to: string }[]) => list.filter((c) => fresh(fileOf(c.to)));
       const right = (c: { from: string; to: string }) => !ruledOut(c.from, c.to);

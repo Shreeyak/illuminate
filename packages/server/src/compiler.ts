@@ -1,25 +1,36 @@
-// Asking the Swift compiler about calls the code alone can't settle. Only ever when the person says so, on the page or
-// with `illume compile`: a build runs the project's own code (package manifests, macros, plugins, build scripts), and can
-// take minutes. It builds with the project's own tools into illuminate's cache folder, never the repo, reads the index
-// the compiler leaves there (`swift-index-reader.ts`), and saves what it says about each file for the checker, which
-// uses it for as long as the file stays as it was compiled (`compiled.ts` in core).
+// Asking the compiler (Swift's, and the clang that comes with it for C, C++ and Objective-C) about calls the code alone
+// can't settle. Only ever when the person says so, on the page or with `illume compile`: a build runs the project's own
+// code (package manifests, macros, plugins, build scripts), and can take minutes. It builds with the project's own tools
+// into illuminate's cache folder, never the repo, reads the index the compiler leaves there (`compiler-index-reader.ts`),
+// and saves what it says about each file for the checker, which uses it for as long as the file stays as it was compiled
+// (`compiled.ts` in core).
 import { execFile, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { compilerDir, readCompiled, saveCompiled, withEarlier } from '@illuminate/core';
-import { compiledCalls, hashText, initTreeSitter, listRepoFiles, parseSwiftIndex, scanRepoFacts } from '@illuminate/facts';
-import { INDEX_READER } from './swift-index-reader';
+import { compiledCalls, hashText, initTreeSitter, isCompiled, listRepoFiles, parseCompilerIndex, scanRepoFacts } from '@illuminate/facts';
+import { compileCommands, type CompileCommand } from './compile-commands';
+import { INDEX_READER } from './compiler-index-reader';
 
 const exec = promisify(execFile);
 
-/** Something in the repo that can be built: a Swift package, or an Xcode project or workspace with its schemes. */
-export type SwiftProject = { /** Path in the repo: the package's folder ('' for the repo itself), or the `.xcodeproj`. */ path: string; kind: 'package' | 'project' | 'workspace'; schemes: string[] };
+/**
+ * Something in the repo that can be built: a Swift package, an Xcode project or workspace with its schemes, a CMake
+ * project, or a `compile_commands.json`, which many build tools write to say how each C, C++ or Objective-C file is compiled.
+ */
+export type Project = {
+  /** Path in the repo: the package's folder ('' for the repo itself), the `.xcodeproj`, the `CMakeLists.txt`… */
+  path: string;
+  kind: 'package' | 'project' | 'workspace' | 'cmake' | 'commands';
+  schemes: string[];
+};
 /** One build the person can say yes to: what is built, and the command, as someone would type it. */
-export type SwiftBuild = { path: string; scheme?: string; label: string; command: string };
+export type Build = { path: string; scheme?: string; label: string; command: string; /** Compiles no Swift: only C, C++ and Objective-C. */ cOnly?: true };
 export type CompileResult = {
-  /** How many of the repo's Swift files the compiler has now said something about, as they are now. */
+  /** How many of the repo's Swift, C, C++ and Objective-C files the compiler has now said something about, as they are now. */
   covered: number;
   total: number;
   /** Why the build stopped, when it did. What was compiled before that still counts. */
@@ -36,9 +47,9 @@ const unique = (list: string[]) => [...new Set(list)];
  * What could be built here, the likeliest first: the nearest to the top of the repo, and there an app's workspace or
  * project, then a package, then the rest. Only looks at files: listing schemes with Xcode would already fetch the project's packages.
  */
-export function swiftProjects(root: string): SwiftProject[] {
+export function projectsIn(root: string): Project[] {
   if (process.platform === 'win32') return [];
-  const found: (SwiftProject & { app: boolean; depth: number })[] = [];
+  const found: (Project & { app: boolean; depth: number })[] = [];
   const shared = (dir: string) => entries(path.join(dir, 'xcshareddata/xcschemes')).flatMap((e) => (e.name.endsWith('.xcscheme') ? [e.name.slice(0, -'.xcscheme'.length)] : []));
   const project = (dir: string) => {
     const text = readText(path.join(dir, 'project.pbxproj'));
@@ -49,7 +60,11 @@ export function swiftProjects(root: string): SwiftProject[] {
     const schemes = shared(dir).length ? shared(dir) : named;
     return { app: targets.some((t) => t[2] === 'com.apple.product-type.application'), schemes: unique([...schemes.filter((s) => s === own), ...schemes.sort()]) };
   };
-  const walk = (rel: string, depth: number) => {
+  for (const at of ['compile_commands.json', 'build/compile_commands.json']) if (fs.existsSync(path.join(root, at))) found.push({ path: at, kind: 'commands', schemes: [], app: false, depth: 0 });
+  const walk = (rel: string, depth: number, inCMake = false) => {
+    // Below a CMake project, a `CMakeLists.txt` is usually one of its parts.
+    const cmake = !inCMake && /^\s*project\s*\(/im.test(readText(path.join(root, rel, 'CMakeLists.txt')));
+    if (cmake) found.push({ path: path.posix.join(rel, 'CMakeLists.txt'), kind: 'cmake', schemes: [], app: false, depth });
     for (const e of entries(path.join(root, rel))) {
       const at = rel ? `${rel}/${e.name}` : e.name;
       if (e.isFile() && e.name === 'Package.swift') found.push({ path: rel, kind: 'package', schemes: [], app: false, depth });
@@ -63,26 +78,31 @@ export function swiftProjects(root: string): SwiftProject[] {
           .filter((m) => !/(?:^|\/)Pods\//.test(m[1]!)).map((m) => project(path.join(root, rel, m[1]!)));
         const schemes = unique([...shared(dir), ...inside.flatMap((p) => p.schemes)]);
         if (schemes.length) found.push({ path: at, kind: 'workspace', schemes, app: inside.some((p) => p.app), depth });
-      } else if (depth < DEPTH) walk(at, depth + 1);
+      } else if (depth < DEPTH) walk(at, depth + 1, inCMake || cmake);
     }
   };
   walk('', 0);
   // A workspace beside an app's project is there to build it with what it needs (CocoaPods).
-  const rank = (p: (typeof found)[number]) => (p.app ? (p.kind === 'workspace' ? 0 : 1) : p.kind === 'package' ? 2 : 3);
+  const RANK = { package: 2, project: 3, workspace: 3, commands: 4, cmake: 5 };
+  const rank = (p: (typeof found)[number]) => (p.app ? (p.kind === 'workspace' ? 0 : 1) : RANK[p.kind]);
   // Xcode is only on a Mac.
   return found
-    .filter((p) => p.kind === 'package' || process.platform === 'darwin')
+    .filter((p) => process.platform === 'darwin' || !(p.kind === 'project' || p.kind === 'workspace'))
     .sort((a, b) => a.depth - b.depth || rank(a) - rank(b) || a.path.localeCompare(b.path))
     .map(({ path: at, kind, schemes }) => ({ path: at, kind, schemes }));
 }
 
 /** Every build the projects here offer, the likeliest first. */
-export function swiftBuilds(root: string): SwiftBuild[] {
+export function buildsIn(root: string): Build[] {
   const quote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `"${s}"`);
-  return swiftProjects(root).flatMap((p): SwiftBuild[] =>
-    p.kind === 'package'
-      ? [{ path: p.path, label: p.path ? `The Swift package in ${p.path}` : 'The Swift package', command: `swift build --build-tests${p.path ? ` --package-path ${quote(p.path)}` : ''}` }]
-      : p.schemes.map((scheme) => ({ path: p.path, scheme, label: `${scheme} (${p.path})`, command: `xcodebuild build -${p.kind} ${quote(p.path)} -scheme ${quote(scheme)}` })));
+  return projectsIn(root).flatMap((p): Build[] => {
+    const dir = path.posix.dirname(p.path);
+    if (p.kind === 'package') return [{ path: p.path, label: p.path ? `The Swift package in ${p.path}` : 'The Swift package', command: `swift build --build-tests${p.path ? ` --package-path ${quote(p.path)}` : ''}` }];
+    // clang only reads the code: nothing is linked, and no machine code is made.
+    if (p.kind === 'cmake') return [{ path: p.path, label: dir === '.' ? 'The CMake project' : `The CMake project in ${dir}`, command: `cmake -S ${quote(dir)} && clang -fsyntax-only (each file)`, cOnly: true }];
+    if (p.kind === 'commands') return [{ path: p.path, label: `The files in ${p.path}`, command: `clang -fsyntax-only (each file in ${p.path}, with its options)`, cOnly: true }];
+    return p.schemes.map((scheme) => ({ path: p.path, scheme, label: `${scheme} (${p.path})`, command: `xcodebuild build -${p.kind} ${quote(p.path)} -scheme ${quote(scheme)}` }));
+  });
 }
 
 type Toolchain = { clang: string; library: string };
@@ -104,23 +124,30 @@ async function toolchain(): Promise<Toolchain | null> {
 }
 let known: Toolchain | null = null;
 const findToolchain = async () => (known ??= await toolchain());
-/** What the server asks of a compiler; tests give it a scripted one. `builds` is empty where Swift can't be built. */
-export type Compiler = { builds(root: string): Promise<SwiftBuild[]>; compile: typeof compileSwift };
-export const swiftCompiler: Compiler = {
+/** CMake, from the PATH or as its Mac app has it. */
+async function findCMake(): Promise<string | null> {
+  const app = '/Applications/CMake.app/Contents/bin/cmake';
+  return exec('which', ['cmake']).then((r) => r.stdout.trim(), () => (fs.existsSync(app) ? app : null));
+}
+/** What the server asks of a compiler; tests give it a scripted one. `builds` is empty where nothing can be built. */
+export type Compiler = { builds(root: string): Promise<Build[]>; compile: typeof compileProject };
+export const realCompiler: Compiler = {
   builds: async (root) => {
-    const builds = swiftBuilds(root);
-    return builds.length && (await findToolchain()) ? builds : [];
+    const builds = buildsIn(root);
+    if (!builds.length || !(await findToolchain())) return [];
+    const isCMake = (b: Build) => path.basename(b.path) === 'CMakeLists.txt';
+    return builds.some(isCMake) && !(await findCMake()) ? builds.filter((b) => !isCMake(b)) : builds;
   },
-  compile: (root, what, o) => compileSwift(root, what, o),
+  compile: (root, what, o) => compileProject(root, what, o),
 };
 
 type Run = { code: number | null; lines: string[] };
 /** Runs one command, its output only ever read here (the channel's own stdout is its connection to the agent). */
-function run(command: string, args: string[], o: { cwd: string; signal?: AbortSignal; onLine?: (line: string) => void; input?: string }): Promise<Run> {
+function run(command: string, args: string[], o: { cwd: string; signal?: AbortSignal; onLine?: (line: string) => void; input?: string; env?: Record<string, string> }): Promise<Run> {
   return new Promise((resolve, reject) => {
     o.signal?.throwIfAborted();
     // A group of its own, so that stopping it stops the compilers it started too.
-    const child = spawn(command, args, { cwd: o.cwd, detached: true, stdio: [o.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: { ...process.env, NSUnbufferedIO: 'YES' } });
+    const child = spawn(command, args, { cwd: o.cwd, detached: true, stdio: [o.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], env: { ...process.env, NSUnbufferedIO: 'YES', ...o.env } });
     const lines: string[] = [];
     const kill = (signal: NodeJS.Signals) => { try { process.kill(-child.pid!, signal); } catch { /* gone already */ } };
     const stop = () => {
@@ -155,7 +182,7 @@ function run(command: string, args: string[], o: { cwd: string; signal?: AbortSi
 /** What went wrong, in the build's own words: its first few errors, else its last lines. */
 export function errorOf(lines: readonly string[]): string {
   // One that ends in a colon goes on in the next line.
-  const errors = unique(lines.flatMap((l, i) => (/\berror: /.test(l) ? [`${l.trim()}${l.trim().endsWith(':') ? ` ${lines.slice(i + 1).find((x) => x.trim())?.trim() ?? ''}` : ''}`] : [])));
+  const errors = unique(lines.flatMap((l, i) => (/\berror: |^CMake Error\b/.test(l) ? [`${l.trim()}${l.trim().endsWith(':') ? ` ${lines.slice(i + 1).find((x) => x.trim())?.trim() ?? ''}` : ''}`] : [])));
   return (errors.length ? errors.slice(0, 4) : lines.filter((l) => l.trim()).slice(-6)).join('\n').slice(0, 1500);
 }
 
@@ -165,6 +192,7 @@ export function buildStep(line: string): string | null {
   if (swift) return `Compiling ${swift[3]} (${swift[1]} of ${swift[2]})`;
   const xcode = /^[A-Z]\w+ .*\(in target '([^']+)' from project /.exec(line);
   if (xcode) return `Building ${xcode[1]}`;
+  if (line.startsWith('-- ')) return 'Setting up the CMake project';
   return /^(?:Fetching|Updating|Cloning|Resolve Package Graph|Creating working copy)/.test(line) ? 'Getting the packages it depends on' : null;
 }
 
@@ -193,9 +221,58 @@ const PLATFORMS: [string, string][] = [
   ['iphonesimulator', 'iOS Simulator'], ['macosx', 'macOS'], ['watchsimulator', 'watchOS Simulator'], ['appletvsimulator', 'tvOS Simulator'], ['xrsimulator', 'visionOS Simulator'],
 ];
 
+/** How many files clang reads at a time, at most. */
+const AT_ONCE = 8;
+type Watch = { signal?: AbortSignal; onLine?: (line: string) => void };
+/** Where a build left its index, how it ended, and, when it is known file by file, which it got through without an error. */
+type Built = { store: string; done: Run; clean?: ReadonlySet<string> };
+
+const sdkRoot = async () => (process.platform === 'darwin' ? (await exec('xcrun', ['--show-sdk-path'])).stdout.trim() : null);
+
+/** Has clang read each file as the project compiles it, for the index alone: far quicker than building. */
+async function readEach(root: string, commands: readonly CompileCommand[], tools: Toolchain, out: string, o: Watch): Promise<Built> {
+  const store = path.join(out, 'index');
+  // Named by their place in the list, so what an earlier list left would look like this one's.
+  fs.rmSync(store, { recursive: true, force: true });
+  const sdk = await sdkRoot();
+  const failed = new Set<string>();
+  const lines: string[] = [];
+  let next = 0;
+  const work = async () => {
+    for (let i = next++; i < commands.length; i = next++) {
+      const { file, directory, args } = commands[i]!;
+      o.onLine?.(`[${i + 1}/${commands.length}] Compiling ${path.basename(file)}`);
+      const r = await run(tools.clang, [...args, '-w', '-fsyntax-only', '-index-store-path', store, '-index-ignore-system-symbols', '-index-unit-output-path', `${i}.o`], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) })
+        .catch((err: Error) => { o.signal?.throwIfAborted(); return { code: 1, lines: [`error: ${err.message}`] }; });
+      if (r.code) { failed.add(file); lines.push(...r.lines); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, os.availableParallelism()) }, work));
+  return { store, done: { code: failed.size ? 1 : 0, lines }, clean: new Set(commands.flatMap((c) => (failed.has(c.file) ? [] : [path.relative(root, c.file)]))) };
+}
+
 /** Builds, and returns where the index is and how the build ended. */
-async function build(root: string, p: SwiftProject, scheme: string | undefined, out: string, o: { signal?: AbortSignal; onLine?: (line: string) => void }): Promise<{ store: string; done: Run }> {
+async function build(root: string, p: Project, scheme: string | undefined, tools: Toolchain, out: string, o: Watch): Promise<Built> {
   const at = path.join(root, p.path);
+  if (p.kind === 'cmake' || p.kind === 'commands') {
+    let list = at;
+    if (p.kind === 'cmake') {
+      const cmake = await findCMake();
+      if (!cmake) throw new Error('CMake wasn\'t found. Install it, then try again.');
+      const made = path.join(out, 'cmake');
+      const done = await run(cmake, [
+        '-S', path.dirname(at), '-B', made, '-G', 'Unix Makefiles', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+        // Both make files of their own as they build, which reading the code alone never does.
+        '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON', '-DCMAKE_UNITY_BUILD=OFF',
+        // On a Mac it finds this clang by itself, with the SDK it needs.
+        ...(process.platform === 'darwin' ? [] : [`-DCMAKE_C_COMPILER=${tools.clang}`, `-DCMAKE_CXX_COMPILER=${tools.clang}++`]),
+      ], { cwd: root, ...o });
+      if (done.code) return { store: path.join(out, 'index'), done, clean: new Set() };
+      list = path.join(made, 'compile_commands.json');
+    }
+    const own = new Set(listRepoFiles(root));
+    return readEach(root, compileCommands(readText(list)).filter((c) => own.has(path.relative(root, c.file))), tools, out, o);
+  }
   if (p.kind === 'package') {
     const restore = keepResolved(path.join(at, 'Package.resolved'));
     try {
@@ -230,7 +307,8 @@ async function readIndex(tools: Toolchain, store: string, root: string, signal?:
   if (!fs.existsSync(cache)) {
     fs.mkdirSync(path.dirname(cache), { recursive: true });
     const tmp = `${cache}.${process.pid}`;
-    const made = await run(tools.clang, ['-O1', '-x', 'c', '-', '-o', tmp, ...(process.platform === 'darwin' ? ['-isysroot', (await exec('xcrun', ['--show-sdk-path'])).stdout.trim()] : ['-ldl'])], { cwd: path.dirname(cache), input: INDEX_READER, signal });
+    const sdk = await sdkRoot();
+    const made = await run(tools.clang, ['-O1', '-x', 'c', '-', '-o', tmp, ...(sdk ? ['-isysroot', sdk] : ['-ldl'])], { cwd: path.dirname(cache), input: INDEX_READER, signal });
     if (made.code) throw new Error(`The program that reads the compiler's index couldn't be built:\n${errorOf(made.lines)}`);
     fs.renameSync(tmp, cache);
   }
@@ -240,38 +318,38 @@ async function readIndex(tools: Toolchain, store: string, root: string, signal?:
 }
 
 /**
- * Builds what the person chose, and saves what the compiler says about each Swift file that was compiled as it is now.
+ * Builds what the person chose, and saves what the compiler says about each file that was compiled as it is now.
  * A build that fails partway still counts for the calls it shows (`CompiledFile.partial`).
  */
-export async function compileSwift(rootDir: string, what: Pick<SwiftBuild, 'path' | 'scheme'>, o: { signal?: AbortSignal; onProgress?: (text: string) => void } = {}): Promise<CompileResult> {
+export async function compileProject(rootDir: string, what: Pick<Build, 'path' | 'scheme'>, o: { signal?: AbortSignal; onProgress?: (text: string) => void } = {}): Promise<CompileResult> {
   const root = fs.realpathSync(rootDir);
-  const project = swiftProjects(root).find((p) => p.path === what.path);
-  if (!project) throw new Error(`There is no Swift package or Xcode project at "${what.path || '.'}".`);
+  const project = projectsIn(root).find((p) => p.path === what.path);
+  if (!project) throw new Error(`There is nothing to build at "${what.path || '.'}".`);
   if (what.scheme && !project.schemes.includes(what.scheme)) throw new Error(`${project.path} has no scheme "${what.scheme}". It has: ${project.schemes.join(', ')}.`);
   const tools = await findToolchain();
   if (!tools) throw new Error('No Swift toolchain was found. Install Xcode (or swift.org\'s toolchain on Linux), then try again.');
   await initTreeSitter();
 
-  const swiftFiles = () => listRepoFiles(root).filter((f) => f.endsWith('.swift') && path.basename(f) !== 'Package.swift');
-  const before = new Map(swiftFiles().map((f) => [f, hashText(readText(path.join(root, f)))]));
+  const sources = () => listRepoFiles(root).filter((f) => isCompiled(f) && path.basename(f) !== 'Package.swift');
+  const before = new Map(sources().map((f) => [f, hashText(readText(path.join(root, f)))]));
   const id = crypto.createHash('sha256').update(`${project.path}\n${what.scheme ?? ''}`).digest('hex').slice(0, 8);
   let said = '';
   const say = (text: string | null) => { if (text && text !== said) o.onProgress?.((said = text)); };
   say('Starting the build');
-  const { store, done } = await build(root, project, what.scheme, path.join(compilerDir(root), `build-${id}`), { signal: o.signal, onLine: (line) => say(buildStep(line)) });
+  const { store, done, clean } = await build(root, project, what.scheme, tools, path.join(compilerDir(root), `build-${id}`), { signal: o.signal, onLine: (line) => say(buildStep(line)) });
 
   say('Reading what the compiler found');
-  const index = fs.existsSync(store) ? parseSwiftIndex(await readIndex(tools, store, root, o.signal), root) : { files: [], overrides: new Map<string, string[]>() };
+  const index = parseCompilerIndex(fs.existsSync(store) ? await readIndex(tools, store, root, o.signal) : '', root);
   const facts = scanRepoFacts(root).fileFacts;
   // Only a file that is still what was compiled counts: not one edited while it built, nor one an earlier build
   // indexed and this one failed before reaching.
   const current = (f: string, builtAt: number) => { try { return !!facts[f] && before.get(f) === facts[f]!.hash && builtAt >= fs.statSync(path.join(root, f)).mtimeMs; } catch { return false; } };
   const found = compiledCalls({ ...index, files: index.files.filter((f) => current(f.path, f.builtAt)) }, facts, (f) => readText(path.join(root, f)));
-  if (done.code) for (const file of Object.values(found)) file.partial = true;
+  if (done.code) for (const [f, file] of Object.entries(found)) if (!clean?.has(f)) file.partial = true;
   const files = withEarlier(found, readCompiled(root)?.files ?? {}, (f) => facts[f]?.hash);
-  const all = swiftFiles();
+  const all = sources();
   if (Object.keys(files).length) saveCompiled(root, files);
   const covered = all.filter((f) => files[f]).length;
-  const error = done.code ? errorOf(done.lines) || 'The build failed.' : covered ? null : 'The build finished, but compiled none of this repo\'s Swift files.';
+  const error = done.code ? errorOf(done.lines) || 'The build failed.' : covered ? null : 'The build finished, but compiled none of this repo\'s Swift, C, C++ or Objective-C files.';
   return { covered, total: all.length, error };
 }
