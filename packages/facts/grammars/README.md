@@ -1,6 +1,6 @@
 # Grammars kept here
 
-Python's and Go's come with `@vscode/tree-sitter-wasm`. Swift's isn't in it, and the npm package `tree-sitter-swift`
+Python's, Go's and C++'s (which also reads C and Objective-C) come with `@vscode/tree-sitter-wasm`. Swift's isn't in it, and the npm package `tree-sitter-swift`
 has no `.wasm` file, so the released file is kept here.
 
 - `tree-sitter-swift.wasm`: version 0.7.3, the file attached to that release of

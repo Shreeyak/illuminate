@@ -26,7 +26,7 @@ export type ExtractContext = {
    * against that file's text (comments masked), with named groups `method` and `path` (or groups 1 and 2).
    */
   routes?: readonly { file: string; pattern: string }[];
-  /** Python and Go: how to find and read other repo files (see treesitter.ts). */
+  /** Every language but TS/JS: how to find and read other repo files (see treesitter.ts). */
   lang?: LangContext;
 };
 

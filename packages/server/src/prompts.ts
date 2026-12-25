@@ -6,7 +6,7 @@ import { kindSection, type MapKind } from './kinds';
 const EVIDENCE_RULES = [
   '## Evidence rules (a program checks every claim; anything it can\'t confirm is shown as unconfirmed)',
   '- Every box and arrow that is in the code cites at least one line: `file` (repo-relative), `line` (1-based), and `text` copied exactly from that line. A distinctive fragment of 10–80 characters works best.',
-  '- A box that is a function or method gets `symbol`: "<file>#<name>", named the way the checker names it: methods as Class.method, object members as obj.member ("src/db.ts#db.update"), a function inside another function as outer.inner, and a function in the object a factory returns as factory.member. When a list of functions by file is given, copy the name from it. If you aren\'t sure of the name, leave `symbol` out: the box is still checked by its cited line.',
+  '- A box that is a function or method gets `symbol`: "<file>#<name>", named the way the checker names it: methods as Class.method, object members as obj.member ("src/db.ts#db.update"), a function inside another function as outer.inner, and a function in the object a factory returns as factory.member. In C++ leave the namespace out ("src/oven.cc#Oven.Bake", not bakery::Oven::Bake), in Objective-C use the whole selector ("Till.m#Till.ring:times:"), and in both name the file with the function\'s code, not the header that declares it. When a list of functions by file is given, copy the name from it. If you aren\'t sure of the name, leave `symbol` out: the box is still checked by its cited line.',
   '- Arrow `kind`: `calls` when a function in the from box literally calls the function in the to box; `request` when an HTTP call in the from box hits a route handled by the to box; `imports`; `then` for anything else that hands on (an event, a result passed along through shared state), never for order alone. The checker verifies calls, request and imports against the code, so use them only when literally true.',
   '- Never cite or read secret files (.env, keys).',
 ];
@@ -264,9 +264,10 @@ function withSuggestion(reason: string, symbolsIn: SymbolsIn | undefined): strin
   const m = NO_SYMBOL.exec(reason);
   if (!m || !symbolsIn) return reason;
   const [, file, name] = m as unknown as [string, string, string];
-  const last = name.split('.').at(-1)!;
+  // `bakery::Oven::Bake` and `-[Till ring:]` are how C++ and Objective-C write their own names.
+  const last = name.replace(/^[-+]?\[\w+\s+(.+)\]$/, '$1').split(/\.|::/).at(-1)!;
   const names = symbolsIn(file);
-  const close = names.filter((n) => n === last || n.endsWith(`.${last}`));
+  const close = names.filter((n) => [last, `${last}:`].some((x) => n === x || n.endsWith(`.${x}`)) || n.includes(`.${last}:`));
   if (close.length) return `${reason} (in that file it's ${close.slice(0, 3).map((n) => `${file}#${n}`).join(' or ')})`;
   return names.length ? `${reason} (that file has: ${names.slice(0, 12).join(', ')})` : reason;
 }

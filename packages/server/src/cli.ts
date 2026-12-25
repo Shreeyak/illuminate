@@ -3,7 +3,7 @@
 //   illume open [<map-id>]     open saved maps
 //   illume check <map-id|file> re-check a saved map against the code (exit 1 if anything is unconfirmed)
 //   illume list                list saved maps
-//   illume compile             build this repo's Swift code, so the compiler settles calls the code alone can't
+//   illume compile             build this repo (Swift, C, C++, Objective-C), so the compiler settles calls the code alone can't
 //   illume channel             run as a Claude Code channel (an MCP server over stdio; Claude Code starts it)
 // Options: --repo <dir> (default: current directory)  --port <n> (default 4317)  --no-open  --model <id>
 //          for compile: --project <path> and --scheme <name>, when there is more than one
@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { openBrowser } from './browser';
 import { check, initTreeSitterForChecks, parseMap } from './cli-support';
-import { swiftCompiler } from './compiler';
+import { realCompiler } from './compiler';
 import { startServer } from './server';
 import { createStore } from './store';
 import { checkForUpdate, updateMessage } from './updates';
@@ -53,7 +53,8 @@ const HELP = `illume: ask how your code works, get a map you can point at.
   illume open [<map-id>]       open saved maps
   illume check <map-id|file>   re-check a saved map against the code
   illume list                  list saved maps
-  illume compile               build this repo's Swift code, so the compiler settles calls the code alone can't
+  illume compile               build this repo's Swift, C, C++ and Objective-C, so the compiler settles calls the code
+                               alone can't
                                (runs the project's build scripts; --project <path> and --scheme <name> pick what)
   illume channel              run inside Claude Code as a channel (see the README)
 
@@ -104,8 +105,8 @@ async function main() {
   }
 
   if (args.command === 'compile') {
-    const all = await swiftCompiler.builds(args.repo);
-    if (!all.length) throw new Error('Nothing to build: this needs a Swift package or an Xcode project with a shared scheme in the repo, and a Swift toolchain (Xcode, or swift.org\'s on Linux).');
+    const all = await realCompiler.builds(args.repo);
+    if (!all.length) throw new Error('Nothing to build: this needs a Swift package, an Xcode project with a shared scheme, a CMake project (and CMake) or a compile_commands.json in the repo, and a Swift toolchain, whose clang reads C, C++ and Objective-C (Xcode, or swift.org\'s on Linux).');
     const project = args.project === undefined ? undefined : path.relative(args.repo, path.resolve(args.repo, args.project));
     const what = all.find((b) => (project === undefined || b.path === project) && (args.scheme === undefined || b.scheme === args.scheme));
     if (!what) throw new Error(`There is no such project or scheme here. What can be built:\n${all.map((b) => `  ${b.command}`).join('\n')}`);
@@ -114,8 +115,8 @@ async function main() {
     const stopped = new AbortController();
     process.once('SIGINT', () => stopped.abort());
     process.once('SIGTERM', () => stopped.abort());
-    const { covered, total, error } = await swiftCompiler.compile(args.repo, what, { signal: stopped.signal, onProgress: (text) => console.log(`  ${text}`) });
-    console.log(`The compiler has been through ${covered} of ${total} Swift files. Maps use what it found the next time they are checked.`);
+    const { covered, total, error } = await realCompiler.compile(args.repo, what, { signal: stopped.signal, onProgress: (text) => console.log(`  ${text}`) });
+    console.log(`The compiler has been through ${covered} of ${total} files. Maps use what it found the next time they are checked.`);
     if (error) console.error(`\n${error}`);
     process.exitCode = error ? 1 : 0;
     return;

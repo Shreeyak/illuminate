@@ -11,9 +11,9 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, openable, openableAreas, readCapture, readCompiled, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
-import { initTreeSitter } from '@illuminate/facts';
+import { initTreeSitter, isCompiled } from '@illuminate/facts';
 import { sdkAgent, type Agent, type Progress } from './agent';
-import { swiftCompiler, type Compiler, type CompileResult, type SwiftBuild } from './compiler';
+import { realCompiler, type Build, type Compiler, type CompileResult } from './compiler';
 import { answer, type Answer, type Selection } from './explainer';
 import { applyFix, connectAfterFix, undoFix, type AppliedFix, type FixProposal } from './fixes';
 import { headCommit } from './git';
@@ -58,7 +58,7 @@ export type Insides = InsideSet & {
   grown?: { id: string; question: string; title?: string; near?: string[] }[];
 };
 /**
- * The Swift compiler, for calls the code alone can't settle: the build running now, and how the last one ended (after a
+ * The compiler, for calls the code alone can't settle: the build running now, and how the last one ended (after a
  * restart, only when it was). One build at a time, for the whole repo.
  */
 export type CompilerNow = {
@@ -66,7 +66,7 @@ export type CompilerNow = {
   last: ({ /** Epoch ms. */ at: number } & Partial<CompileResult>) | null;
 };
 /** What a map's page needs to offer a build: `builds` are what it may ask for. */
-export type CompilerState = CompilerNow & { builds: SwiftBuild[] };
+export type CompilerState = CompilerNow & { builds: Build[] };
 /** Whether an answer changed the map itself (drew on it, put a screen on a box, marked a proposal). */
 const drewOnMap = (a: Answer): boolean => !!(a.added.length || a.screens?.length || a.proposed?.length);
 
@@ -95,7 +95,7 @@ export type ServerOptions = {
   viewerDir?: string;
   /** How much a box must have inside it to open (`openable` in core); its defaults otherwise. Tests use a small app. */
   openable?: OpenableOptions;
-  /** Builds Swift code when the person asks (default: the toolchain on this machine). */
+  /** Builds the code when the person asks (default: the toolchain on this machine). */
   compiler?: Compiler;
   /**
    * Stop on its own when nobody is looking: no illuminate tab open and no job running, for `afterLastTabMs` (default 30 s,
@@ -150,7 +150,7 @@ class HttpError extends Error {
 export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const root = fs.realpathSync(o.root);
   // A saved map is checked as soon as it is opened, which can be before anything was mapped (and loaded them) here.
-  await initTreeSitter().catch((err: unknown) => console.error(`Python, Go and Swift files can't be read: ${err instanceof Error ? err.message : String(err)}`));
+  await initTreeSitter().catch((err: unknown) => console.error(`Only TypeScript and JavaScript files can be read: ${err instanceof Error ? err.message : String(err)}`));
   const agent = o.agent ?? sdkAgent;
   const token = o.token ?? crypto.randomBytes(18).toString('base64url');
   const viewerDir = o.viewerDir ?? DEFAULT_VIEWER;
@@ -185,7 +185,7 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     seen = { mapId, at: Date.now() };
   };
 
-  const compiler = o.compiler ?? swiftCompiler;
+  const compiler = o.compiler ?? realCompiler;
   /** The build running now: only ever one the person started, and Stop on the page or closing illuminate ends it. */
   let build: { now: NonNullable<CompilerNow['building']>; stop: AbortController; done: Promise<void> } | null = null;
   let lastBuild: CompilerNow['last'] = null;
@@ -263,16 +263,17 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     return { building: build?.now ?? null, last: lastBuild ?? (saved && { at: Date.parse(saved.builtAt) }) };
   };
   /** What can be built here: looked up as the server starts, and again whenever a map is opened. */
-  let builds: SwiftBuild[] = [];
+  let builds: Build[] = [];
   const findBuilds = async () => (builds = await compiler.builds(root).catch(() => []));
   void findBuilds();
-  /** Null for a map without Swift, or where Swift can't be built. */
+  /** Null for a map without code a compiler here can read, or where nothing can be built. */
   function compilerFor(map: CodeMap): CompilerState | null {
-    const swift = map.edges.some((e) => e.evidence.some((x) => x.file.endsWith('.swift')));
-    return swift && builds.length ? { ...compilerNow(), builds } : null;
+    const cited = map.edges.flatMap((e) => e.evidence.map((x) => x.file).filter(isCompiled));
+    const offered = cited.every((f) => f.endsWith('.swift')) ? builds.filter((b) => !b.cOnly) : builds;
+    return cited.length && offered.length ? { ...compilerNow(), builds: offered } : null;
   }
   /** Builds what the person said yes to. The pages check their maps again when it ends (`recheck`). */
-  function startBuild(what: SwiftBuild) {
+  function startBuild(what: Build) {
     if (build) throw new HttpError(409, 'A build is already running.');
     const stop = new AbortController();
     const now = { label: what.label, text: 'Starting the build', startedAt: Date.now() };
@@ -521,7 +522,7 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     if (parts[0] === 'compiler' && parts.length === 1 && m === 'POST') {
       const body = await readBody(req);
       const what = (await findBuilds()).find((b) => b.path === body.path && b.scheme === (body.scheme ?? undefined));
-      if (!what) throw new HttpError(400, 'There is no such Swift package or Xcode scheme here.');
+      if (!what) throw new HttpError(400, 'There is no such project or scheme here.');
       startBuild(what);
       return json(res, 202, { ok: true });
     }

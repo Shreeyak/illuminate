@@ -32,7 +32,7 @@ export function isCodeFile(path: string): boolean {
   return CODE_EXTENSIONS.some((ext) => path.endsWith(ext));
 }
 
-/** A Python, Go or Swift file, once tree-sitter is loaded (`initTreeSitter`); before that they carry no facts. */
+/** A Python, Go, Swift, C, C++ or Objective-C file, once tree-sitter is loaded (`initTreeSitter`); before that they carry no facts. */
 export const isTreeSitterFile = (path: string) => treeSitterLang(path) !== null && treeSitterReady();
 
 /**

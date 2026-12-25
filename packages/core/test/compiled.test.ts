@@ -1,4 +1,4 @@
-// What the checker does with what the Swift compiler said: it settles a call the code alone can't, both ways, only for
+// What the checker does with what the compiler said: it settles a call the code alone can't, both ways, only for
 // source that is still what was compiled. What it said is written by hand here; a real build is in the server's tests.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -57,7 +57,7 @@ function arrow(dir: string, { cite = 'find("till").ring()', edge = {}, ...extra 
   return check(r.map, dir).edges.e!;
 }
 
-describe('a call only the Swift compiler can follow', () => {
+describe('a call only the compiler can follow', () => {
   it('is matched by name until a build, which it says could settle it, then confirmed by the compiler', () => {
     const dir = shop();
     expect(arrow(dir)).toMatchObject({ status: 'confirmed', proof: 'name', askCompiler: true });
@@ -70,9 +70,9 @@ describe('a call only the Swift compiler can follow', () => {
   it('isn\'t confirmed when the compiler says it reaches something else, and says what', () => {
     const dir = shop();
     compiled(dir, { not: [{ from: FROM, to: TO, goes: ['bell.swift#Bell.ring'] }] });
-    expect(arrow(dir)).toMatchObject({ status: 'unconfirmed', proof: null, reasons: [`the Swift compiler says ${FROM} calls bell.swift#Bell.ring by that name, not ${TO}`] });
+    expect(arrow(dir)).toMatchObject({ status: 'unconfirmed', proof: null, reasons: [`the compiler says ${FROM} calls bell.swift#Bell.ring by that name, not ${TO}`] });
     compiled(dir, { not: [{ from: FROM, to: TO, goes: [] }] });
-    expect(arrow(dir).reasons).toEqual([`the Swift compiler says ${FROM} calls something outside this repo by that name, not ${TO}`]);
+    expect(arrow(dir).reasons).toEqual([`the compiler says ${FROM} calls something outside this repo by that name, not ${TO}`]);
   });
 
   it('goes back to what the code alone shows once a file the compiler\'s word depends on has changed', () => {
@@ -110,6 +110,32 @@ describe('a call only the Swift compiler can follow', () => {
     expect(arrow(dir, { edge })).toMatchObject({ status: 'proposed', proposal: { state: 'pending' } });
     compiled(dir);
     expect(arrow(dir, { edge })).toMatchObject({ status: 'confirmed', proposal: { state: 'done' } });
+  });
+});
+
+describe('a C++ call, when a box names a function where a header declares it', () => {
+  const FILES = {
+    'oven.h': 'struct Oven {\n  void heat(int degrees);\n  void heat(char letter);\n  void bake(char letter);\n};\n',
+    'oven.cc': '#include "oven.h"\nvoid Oven::heat(int degrees) {}\nvoid Oven::heat(char letter) {}\nvoid Oven::bake(char letter) { heat(letter); }\n',
+  };
+  const [BAKE, NUMBER, LETTER] = ['oven.cc#Oven.bake', 'oven.cc#Oven.heat', 'oven.cc#Oven.heat(char)'];
+
+  it('is settled like one to the function\'s code', () => {
+    const dir = temp();
+    for (const [file, text] of Object.entries(FILES)) writeFileSync(join(dir, file), text);
+    const at = (file: 'oven.h' | 'oven.cc', text: string) => ({ file, line: FILES[file].split('\n').findIndex((l) => l.includes(text)) + 1, text });
+    const box = (id: string, symbol: string, text: string) => ({ id, area: 'a', name: id, symbol: `oven.h#${symbol}`, evidence: [at('oven.h', text)] });
+    const edge = (to: string) => ({ id: to, from: 'bake', to, kind: 'calls', label: 'heats', evidence: [at('oven.cc', 'heat(letter)')] });
+    const r = parseMap({
+      version: 1, question: 'q', areas: [{ id: 'a', label: 'Oven' }], absences: [], tour: [],
+      nodes: [box('bake', 'Oven.bake', 'void bake'), box('number', 'Oven.heat', 'heat(int'), box('letter', 'Oven.heat(char)', 'heat(char')], edges: [edge('number'), edge('letter')],
+    });
+    if (!r.ok) throw new Error(r.problems.join('\n'));
+    const named = { status: 'confirmed', proof: 'name', askCompiler: true };
+    expect(check(r.map, dir).edges).toMatchObject({ number: named, letter: named });
+    const of = (file: keyof typeof FILES) => ({ hash: hashText(FILES[file]), calls: [], maybe: [], not: [] });
+    saveCompiled(dir, { 'oven.h': of('oven.h'), 'oven.cc': { ...of('oven.cc'), calls: [{ from: BAKE, to: LETTER }], not: [{ from: BAKE, to: NUMBER, goes: [LETTER] }] } });
+    expect(check(r.map, dir).edges).toMatchObject({ number: { status: 'unconfirmed', reasons: [`the compiler says oven.h#Oven.bake calls ${LETTER} by that name, not oven.h#Oven.heat`] }, letter: { status: 'confirmed', proof: 'compiler' } });
   });
 });
 
@@ -174,7 +200,7 @@ describe('what the compiler said, kept', () => {
   it('is outside the repo, and is for that repo only', () => {
     const dir = shop();
     compiled(dir);
-    expect(compilerDir(dir).startsWith(join(process.env.HOME!, '.cache/illuminate/swift/'))).toBe(true);
+    expect(compilerDir(dir).startsWith(join(process.env.HOME!, '.cache/illuminate/builds/'))).toBe(true);
     expect(readCompiled(dir)?.files['open.swift']?.calls).toEqual([CALL]);
     expect(readCompiled(shop())).toBeNull();
   });

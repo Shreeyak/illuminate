@@ -1,16 +1,16 @@
-// Asking the Swift compiler about a call the code alone can't settle: an offer in that arrow's bubble, and how the build
+// Asking the compiler about a call the code alone can't settle: an offer in that arrow's bubble, and how the build
 // is going, there and in the top bar. A build runs the project's own scripts and can take minutes, so the button first
 // says what would run, and only a second click runs it.
 import { useState } from 'react';
 import { api } from './api';
 import { Elapsed } from './panel';
-import type { ClaimCheck, CompilerState, SwiftBuild } from './types';
+import type { Build, ClaimCheck, CompilerState } from './types';
 
 export function CompilerCard({ check, compiler, start = api.compile, stop = api.stopCompile, asking: open = false }: {
-  /** The arrow's check: only a Swift call a build could settle has the offer. */
+  /** The arrow's check: only a call a build could settle has the offer. */
   check: ClaimCheck | undefined;
   compiler: CompilerState | null;
-  start?: (build: SwiftBuild) => Promise<unknown>;
+  start?: (build: Build) => Promise<unknown>;
   stop?: () => Promise<unknown>;
   asking?: boolean;
 }) {
@@ -25,7 +25,7 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
     return (
       <div className="inside-preview">
         <div className="inside-making">
-          <span><span className="pulse">Asking the Swift compiler: {building.text}…</span> <Elapsed since={building.startedAt} /></span>
+          <span><span className="pulse">Asking the compiler: {building.text}…</span> <Elapsed since={building.startedAt} /></span>
           <button className="link-btn small" onClick={() => void stop().catch(failed)}>Stop</button>
         </div>
         {error && <div className="warn small">{error}</div>}
@@ -35,7 +35,7 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
   return (
     <div className="inside-preview">
       {last?.error
-        ? <div className="warn small">The last build didn't finish{last.covered ? `, but got through ${last.covered} of ${last.total} Swift files` : ''}: <pre className="build-error">{last.error}</pre></div>
+        ? <div className="warn small">The last build didn't finish{last.covered ? `, but got through ${last.covered} of ${last.total} files` : ''}: <pre className="build-error">{last.error}</pre></div>
         : last && <p className="muted small">The last build says nothing about this call: its code changed since, or isn't part of what was built.</p>}
       {asking ? (
         <div className="build-ask" role="group" aria-label="Build the project?">
@@ -56,7 +56,7 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
           </div>
         </div>
       ) : (
-        <button className="suggest-btn" onClick={() => setAsking(true)} title="Says what would be built before anything runs">Check with the Swift compiler…</button>
+        <button className="suggest-btn" onClick={() => setAsking(true)} title="Says what would be built before anything runs">Check with the compiler…</button>
       )}
       {error && <div className="warn small">{error}</div>}
     </div>
@@ -68,7 +68,7 @@ export function BuildStatus({ compiler }: { compiler: CompilerState | null }) {
   if (!compiler?.building) return null;
   const { label, text, startedAt } = compiler.building;
   return (
-    <span className="map-status building" title={`Building ${label} to ask the Swift compiler what calls reach. ${text}.`}>
+    <span className="map-status building" title={`Building ${label} to ask the compiler what calls reach. ${text}.`}>
       <span className="pulse">Building</span> <Elapsed since={startedAt} />
       <button className="link-btn small" onClick={() => void api.stopCompile().catch(() => {})}>Stop</button>
     </span>

@@ -15,6 +15,11 @@ export type SymbolFact = {
   span: { start: number; end: number }; // JS string (UTF-16) offsets in the current text; never part of the id
   sigHash: string; // normalized params, types, modifiers, export flag
   bodyHash: string; // whitespace-normalized body text
+  /**
+   * For a declaration whose code is in another file (a C, C++ or Objective-C header): the symbol that is its code.
+   * Calls lead to that one, and a claim about the declaration is about it.
+   */
+  body?: string;
 };
 
 export type CallConfidence = 'syntactic' | 'typed' | 'dispatch';
@@ -49,7 +54,8 @@ export type FileFacts = {
   calls: CallFact[];
   /**
    * What a call could reach when the code doesn't say which: each has the call's name and takes its arguments. Never a
-   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift only.
+   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift, C, C++
+   * and Objective-C only.
    */
   maybe?: { from: string; to: string }[];
   routes: RouteFact[];

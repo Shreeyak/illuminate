@@ -1,14 +1,16 @@
 // @illuminate/facts: what the code says, read deterministically. Imports, symbols, calls, routes, table reads and writes,
-// and fetch → route links for TS/JS (oxc) and Python/Go/Swift (tree-sitter). No model calls.
+// and fetch → route links for TS/JS (oxc) and Python, Go, Swift, C, C++ and Objective-C (tree-sitter).
+// No model calls.
 export type * from './contracts/facts';
 export { carryResolver } from './facts/context';
 export { diffSymbols } from './facts/diff';
 export { extract, extractFacts, settleCalls, type ExtractContext, type PackageEntry, type Resolve } from './facts/extract';
 export { hashText, squash } from './facts/hash';
 export { normalizeRoutePath, routeId } from './facts/routes';
-export { compiledCalls, parseSwiftIndex, type CompiledCalls, type CompiledFile, type SwiftIndex } from './facts/swift-index';
+export { namesAcross } from './facts/swift-objc';
+export { calledAs, compiledCalls, parseCompilerIndex, type CompiledCalls, type CompiledFile, type CompilerIndex } from './facts/compiler-index';
 export { findReads, parseSqlTables } from './facts/tables';
-export { diskLangContext, extractTreeSitter, initTreeSitter, treeSitterLang, treeSitterReady } from './facts/treesitter';
+export { diskLangContext, extractTreeSitter, initTreeSitter, isCompiled, treeSitterLang, treeSitterReady } from './facts/treesitter';
 export { globMatcher, matchesAny } from './glob';
 export { normalizePath, parseImports, resolveImport, resolveSpecifier } from './imports';
 export { findFetchSites, matchRoute, urlPath, type FetchSite, type SourceFile } from './journeys/fetches';

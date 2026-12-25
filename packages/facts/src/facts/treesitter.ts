@@ -1,9 +1,10 @@
-// Facts for Python, Go and Swift with web-tree-sitter. The runtime and grammars come pinned
+// Facts for Python, Go, Swift, C, C++ and Objective-C with web-tree-sitter. The runtime and grammars come pinned
 // together from @vscode/tree-sitter-wasm (tree-sitter 0.25.1), except Swift's, which it doesn't have (see `grammars/`).
 // Loading is async (`initTreeSitter`, once per process);
 // after that every parse is synchronous, so these files go through the same sync scan, edit gate and PostToolUse
 // paths as TypeScript. Before it is loaded, these files simply have no facts.
-// Python and Go are read here; Swift is read in swift.ts, and its calls are linked in swift-link.ts.
+// Python and Go are read here. Swift is read in swift.ts, and its calls are linked in swift-link.ts; C, C++ and
+// Objective-C are read in c-family.ts (with objc.ts) and linked in c-family-link.ts.
 //
 // Produces the same `FileFacts` as the TypeScript extractor: imports (repo paths, else `vendor:<package>`), symbols
 // (functions, classes, methods; Go types), calls through import bindings and same-file/package definitions, routes
@@ -17,6 +18,8 @@ import type { CallFact, EntryFact, FileFacts, RouteFact, SymbolFact, SymbolKind,
 import { hashText, squash } from './hash';
 import { routeFact } from './routes';
 import { normalizePath } from '../imports';
+import { isCFamily, readC } from './c-family';
+import { CProject } from './c-family-link';
 import { readSwift } from './swift';
 import { SwiftProject, type SwiftSources } from './swift-link';
 
@@ -24,12 +27,15 @@ type TS = typeof import('@vscode/tree-sitter-wasm');
 type Node = import('@vscode/tree-sitter-wasm').Node;
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 
-export type TreeSitterLang = 'python' | 'go' | 'swift';
+/** `c` is C, C++ and Objective-C: a header doesn't say by its name which it is. */
+export type TreeSitterLang = 'python' | 'go' | 'swift' | 'c';
 export const TREE_SITTER_EXTENSIONS: Record<string, TreeSitterLang> = { '.py': 'python', '.go': 'go', '.swift': 'swift' };
 export const treeSitterLang = (path: string): TreeSitterLang | null => {
   const dot = path.lastIndexOf('.');
-  return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? null;
+  return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? (isCFamily(path) ? 'c' : null);
 };
+/** Whether a file is in a language whose compiler can be asked what its calls reach (`compiler-index.ts`). */
+export const isCompiled = (path: string) => ['swift', 'c'].includes(treeSitterLang(path) ?? '');
 
 let parsers: Partial<Record<TreeSitterLang, Parser>> | null = null;
 let loading: Promise<void> | null = null;
@@ -47,7 +53,7 @@ export function initTreeSitter(): Promise<void> {
     const ts = require(join(dir, own ? 'tree-sitter.cjs' : 'tree-sitter.js')) as TS;
     await ts.Parser.init({ locateFile: (file: string) => join(dir, file) });
     const out: Partial<Record<TreeSitterLang, Parser>> = {};
-    for (const [lang, file] of [['python', 'tree-sitter-python.wasm'], ['go', 'tree-sitter-go.wasm']] as const) {
+    for (const [lang, file] of [['python', 'tree-sitter-python.wasm'], ['go', 'tree-sitter-go.wasm'], ['c', 'tree-sitter-cpp.wasm']] as const) {
       const p = new ts.Parser();
       p.setLanguage(await ts.Language.load(join(dir, file)));
       out[lang] = p;
@@ -59,7 +65,7 @@ export function initTreeSitter(): Promise<void> {
   })());
 }
 
-/** Whether Python, Go and Swift files can be parsed now (after `initTreeSitter` resolved). */
+/** Whether these files can be parsed now (after `initTreeSitter` resolved). */
 export const treeSitterReady = () => parsers !== null;
 
 /** What the extractor may look up about the rest of the repo (all optional; without them imports stay unresolved). */
@@ -90,15 +96,20 @@ export function diskLangContext(root: string, exists?: (path: string) => boolean
 
 /** One per context, so the files of a module are read once for all of them. */
 const swiftProjects = new WeakMap<LangContext, SwiftProject>();
+const cProjects = new WeakMap<LangContext, CProject>();
 
-function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileFacts, parser: Parser): boolean {
-  const file = readSwift(source, parser, facts.hash);
+type Read = {
+  symbols: (Pick<SymbolFact, 'name' | 'kind' | 'exported' | 'sigHash' | 'bodyHash'> & { parent: { name: string } | null; start: number; end: number })[];
+  strings: { text: string; from: { name: string } | null }[];
+};
+/** What a Swift, C, C++ or Objective-C file says by itself: its symbols, its way in, and the tables its SQL names. */
+function ownFacts(path: string, file: Read, facts: FileFacts, main: { symbol: { name: string } | null } | null) {
   const id = (s: { name: string } | null) => (s ? `${path}#${s.name}` : null);
   facts.symbols = file.symbols.map((s) => ({
     id: `${path}#${s.name}`, file: path, name: s.name, kind: s.kind, exported: s.exported, parent: id(s.parent),
     span: { start: s.start, end: s.end }, sigHash: s.sigHash, bodyHash: s.bodyHash,
   }));
-  if (file.main || (file.topLevelCode && basename(path) === 'main.swift')) facts.entries = [{ id: `entry:main:${path}`, kind: 'main', file: path, symbol: id(file.main), label: path }];
+  if (main) facts.entries = [{ id: `entry:main:${path}`, kind: 'main', file: path, symbol: id(main.symbol), label: path }];
   for (const s of file.strings) {
     // Upper-case SQL at the start of a string (GRDB, SQLite), so a message such as "Update failed" isn't a table.
     const put = (list: WriteSite[], re: RegExp) => {
@@ -110,19 +121,51 @@ function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileF
     if (/^\s*(?:INSERT|REPLACE|DELETE|MERGE|WITH|UPDATE\s[^;]*\sSET)\s/.test(s.text)) put(facts.writes, SQL_WRITE);
     if (/^\s*(?:SELECT|WITH)\s/.test(s.text)) put(facts.reads!, SQL_READ);
   }
+}
+
+/** What each of the two linkers knows of the repo, and the other linker, for calls between Swift and Objective-C or C. */
+function sourcesOf(ctx: LangContext) {
+  let [swift, c]: (boolean | undefined)[] = [];
+  return {
+    files: () => ctx.files?.() ?? [], read: (p: string) => ctx.read?.(p) ?? null, preload: (p: readonly string[]) => ctx.preload?.(p),
+    swift: () => ((swift ??= !!ctx.files?.().some((f) => f.endsWith('.swift'))) ? swiftProject(ctx) : null),
+    c: () => ((c ??= !!ctx.files?.().some(isCFamily)) ? cProject(ctx) : null),
+  };
+}
+function cProject(ctx: LangContext): CProject {
+  let project = cProjects.get(ctx);
+  if (!project) cProjects.set(ctx, (project = new CProject(sourcesOf(ctx), parsers!.c!)));
+  return project;
+}
+function swiftProject(ctx: LangContext): SwiftProject {
   let project = swiftProjects.get(ctx);
-  if (!project) swiftProjects.set(ctx, (project = new SwiftProject(ctx, parser)));
+  if (!project) swiftProjects.set(ctx, (project = new SwiftProject(sourcesOf(ctx), parsers!.swift!)));
+  return project;
+}
+
+function cFacts(path: string, source: string, ctx: LangContext, facts: FileFacts): boolean {
+  const project = cProject(ctx);
+  const file = project.load(path, source)!;
+  ownFacts(path, file, facts, file.main && { symbol: file.main });
   project.link(path, file, facts);
   return file.parsed;
 }
 
-/** Facts for a Python, Go or Swift file. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */
+function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileFacts, parser: Parser): boolean {
+  const file = readSwift(source, parser, facts.hash);
+  ownFacts(path, file, facts, file.main || (file.topLevelCode && basename(path) === 'main.swift') ? { symbol: file.main } : null);
+  swiftProject(ctx).link(path, file, facts);
+  return file.parsed;
+}
+
+/** Facts for one file in any of these languages. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */
 export function extractTreeSitter(path: string, source: string, ctx: LangContext = {}): { facts: FileFacts; parsed: boolean } {
   const facts: FileFacts = { path, hash: hashText(source), imports: [], writes: [], reads: [], symbols: [], calls: [], routes: [], entries: [] };
   const lang = treeSitterLang(path);
   const parser = lang ? parsers?.[lang] : undefined;
   if (!lang || !parser) return { facts, parsed: false };
   if (lang === 'swift') return { parsed: swiftFacts(path, source, ctx, facts, parser), facts };
+  if (lang === 'c') return { parsed: cFacts(path, source, ctx, facts), facts };
   const tree = parser.parse(source);
   if (!tree) return { facts, parsed: false };
   try {

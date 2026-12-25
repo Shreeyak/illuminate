@@ -1,12 +1,13 @@
-// Asking the Swift compiler: only the person's click starts a build, one at a time, and stopping illuminate stops it.
-// Those use a scripted compiler. The last test builds a tiny package for real, where there is a Swift toolchain.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+// Asking the compiler: only the person's click starts a build, one at a time, and stopping illuminate stops it. Those use
+// a scripted compiler. The last tests build tiny projects for real, where there is a Swift toolchain.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { check, parseMap, readCompiled } from '@illuminate/core';
-import { buildStep, errorOf, keepResolved, swiftBuilds, swiftCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { compileCommands } from '../src/compile-commands';
+import { buildStep, errorOf, keepResolved, buildsIn, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
 import { startServer, type CompilerState, type IlluminateServer, type ServerEvent, type ServerOptions } from '../src/server';
 import { cleanup, copyBakery, copyCareApp, waitFor } from './helpers';
 
@@ -120,7 +121,18 @@ describe('building from the page', () => {
     expect(held.seen.stopped).toBe(true);
   });
 
-  it('isn\'t offered on a map without Swift, or where nothing can be built', async () => {
+  it('offers a build that leaves Swift out only on a map with C, C++ or Objective-C', async () => {
+    const cmake = { path: 'CMakeLists.txt', label: 'The CMake project', command: 'cmake', cOnly: true as const };
+    const compiler = { ...heldCompiler().compiler, builds: async () => [BUILD, cmake] };
+    expect((await (await start({ compiler })).state())!.builds).toEqual([BUILD]);
+    const root = copyBakery('c');
+    const cite = [{ file: 'core/main.cc', line: 1, text: '#include' }];
+    const node = (id: string) => ({ id, area: 'a', name: id, evidence: cite });
+    put(root, { '.illuminate/maps/m.json': JSON.stringify({ meta, map: { version: 1, question: 'q', areas: [{ id: 'a', label: 'A' }], nodes: [node('x'), node('y')], edges: [{ id: 'e', from: 'x', to: 'y', kind: 'then', label: 'then', evidence: cite }], absences: [], tour: [] } }) });
+    expect((await (await start({ compiler }, root)).state())!.builds).toEqual([BUILD, cmake]);
+  });
+
+  it('isn\'t offered on a map without Swift, C, C++ or Objective-C, or where nothing can be built', async () => {
     const none = await start({ compiler: { ...heldCompiler().compiler, builds: async () => [] } });
     expect(await none.state()).toBeNull();
     const root = put(copyCareApp(), { '.illuminate/maps/m.json': JSON.stringify({ meta, map: { version: 1, question: 'q', areas: [{ id: 'a', label: 'A' }], nodes: [], edges: [], absences: [], tour: [] } }) });
@@ -140,10 +152,35 @@ describe('what can be built', () => {
       'Pods/Pods.xcodeproj/project.pbxproj': pbxproj(['Pods', 'framework']),
     });
     const packages = ['swift build --build-tests', 'swift build --build-tests --package-path Tools/Lint'];
-    expect(swiftBuilds(dir).map((b) => b.command)).toEqual(process.platform === 'darwin'
+    expect(buildsIn(dir).map((b) => b.command)).toEqual(process.platform === 'darwin'
       ? ['xcodebuild build -project Shop.xcodeproj -scheme Shop', 'xcodebuild build -project Shop.xcodeproj -scheme Widget', ...packages]
       : process.platform === 'win32' ? [] : packages);
-    expect(swiftBuilds(temp())).toEqual([]);
+    expect(buildsIn(temp())).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('is a CMake project too, or the list of commands a build tool left', () => {
+    const dir = put(temp(), {
+      'CMakeLists.txt': 'cmake_minimum_required(VERSION 3.16)\nproject(Bakery CXX)\nadd_subdirectory(oven)\n',
+      'oven/CMakeLists.txt': 'project(Oven)\n',
+      'oven/Package.swift': '',
+      'build/compile_commands.json': '[]',
+      'docs/CMakeLists.txt': '# nothing to build\n',
+    });
+    expect(buildsIn(dir).map((b) => [b.path, b.cOnly])).toEqual([['build/compile_commands.json', true], ['CMakeLists.txt', true], ['oven', undefined]]);
+  });
+});
+
+describe('a compile_commands.json', () => {
+  it('gives each file the options it is compiled with, without what says what to write', () => {
+    const dir = realpathSync(put(temp(), { 'a.c': '', 'b c.cc': '', 'out/x': '' }));
+    const read = (...entries: object[]) => compileCommands(JSON.stringify(entries.map((e) => ({ directory: join(dir, 'out'), ...e })))).map((c) => [c.file.slice(dir.length + 1), ...c.args]);
+    expect(read({ file: '../a.c', command: 'ccache /usr/bin/cc -DNAME=\\"till\\" "-I/a b" -I\'c d\' -MD -MF a.d -o a.o -c ../a.c' })).toEqual([['a.c', '-DNAME="till"', '-I/a b', '-Ic d', '../a.c']]);
+    expect(read({ file: join(dir, 'b c.cc'), arguments: ['clang++-18', '-std=c++20', '-c', 'b c.cc', '-ob.o'] })).toEqual([['b c.cc', '--driver-mode=g++', '-std=c++20', 'b c.cc']]);
+    // What a Linux kernel or an autotools project says, and a file set apart from the options.
+    expect(read({ file: '../a.c', command: 'cc -Wp,-MMD,.a.o.d -Wp,-D_FORTIFY_SOURCE=2,-MD,a.d -Wp,-DX -Wall --write-dependencies --save-temps=obj -save-stats -c -o a.o -- ../a.c' })).toEqual([['a.c', '-Wp,-D_FORTIFY_SOURCE=2', '-Wp,-DX', '-Wall', '../a.c']]);
+    // Once, however often it is listed; and not a file that isn't there.
+    expect(read({ file: '../a.c', command: 'cc -c ../a.c -o 1.o' }, { file: '../a.c', command: 'cc -c ../a.c -o 2.o' }, { file: 'gone.c', command: 'cc -c gone.c' })).toEqual([['a.c', '../a.c']]);
+    expect([compileCommands('{'), compileCommands('{}'), compileCommands('[null, {"file": 1}]')]).toEqual([[], [], []]);
   });
 });
 
@@ -157,6 +194,7 @@ describe('a build\'s output', () => {
 
   it('says why it failed: its errors, each once, or its last lines', () => {
     expect(errorOf(['[1/2] Compiling A', '/x/a.swift:1:1: error: no such thing', '/x/a.swift:1:1: error: no such thing', 'error: it broke:', '', '  because', 'done'])).toBe('/x/a.swift:1:1: error: no such thing\nerror: it broke: because');
+    expect(errorOf(['-- Detecting', 'CMake Error at CMakeLists.txt:3 (add_subdirectory):', '  There is no folder "oven".', '', 'done'])).toBe('CMake Error at CMakeLists.txt:3 (add_subdirectory): There is no folder "oven".');
     expect(errorOf(['one', '', 'two'])).toBe('one\ntwo');
   });
 });
@@ -182,7 +220,7 @@ describe('the package versions a build writes into the repo', () => {
 });
 
 // Asked the way illuminate asks: on a Mac without developer tools, running `swift` would open a window offering them.
-const canBuild = (await swiftCompiler.builds(put(temp(), { 'Package.swift': '' }))).length > 0;
+const canBuild = (await realCompiler.builds(put(temp(), { 'Package.swift': '' }))).length > 0;
 describe.skipIf(!canBuild)('a real build', () => {
   const NAME = 'Sources/Shop/Shop.swift';
   const shop = (dir: string) => put(dir, {
@@ -195,8 +233,8 @@ describe.skipIf(!canBuild)('a real build', () => {
     const root = shop(temp());
     const before = readdirSync(root, { recursive: true }).sort();
     const steps: string[] = [];
-    expect(await swiftCompiler.builds(root)).toEqual([BUILD]);
-    expect(await swiftCompiler.compile(root, BUILD, { onProgress: (t) => steps.push(t) })).toEqual({ covered: 2, total: 2, error: null });
+    expect(await realCompiler.builds(root)).toEqual([BUILD]);
+    expect(await realCompiler.compile(root, BUILD, { onProgress: (t) => steps.push(t) })).toEqual({ covered: 2, total: 2, error: null });
     expect(steps[0]).toBe('Starting the build');
     const said = readCompiled(root)!.files[NAME]!;
     expect(said.calls).toContainEqual({ from: `${NAME}#open`, to: `${NAME}#Till.ring` });
@@ -206,7 +244,7 @@ describe.skipIf(!canBuild)('a real build', () => {
     // The compiler still indexes a file it finds an error in, without the calls it couldn't work out: here `open` rings a
     // till that `missing` gives it, and the index has only the bell. That isn't the compiler saying it never rings one.
     writeFileSync(join(root, NAME), 'struct Till { func ring() {} }\nstruct Bell { func ring() {} }\nfunc open() {\n    Bell().ring()\n    let till = missing([Till()])\n    till.ring()\n}\n');
-    const failed = await swiftCompiler.compile(root, BUILD);
+    const failed = await realCompiler.compile(root, BUILD);
     expect(failed.error).toContain('error: ');
     const line = (n: number, text: string) => [{ file: NAME, line: n, text }];
     const parsed = parseMap({
@@ -219,13 +257,48 @@ describe.skipIf(!canBuild)('a real build', () => {
     // What is missing turns up in another file, so this one is still what the failed build saw.
     put(root, { 'Sources/Shop/Missing.swift': 'func missing<T>(_ things: [T]) -> T { things[0] }\n' });
     expect(check(parsed.map, root).edges.e).toMatchObject({ status: 'confirmed', proof: 'name', askCompiler: true });
-    expect((await swiftCompiler.compile(root, BUILD)).error).toBeNull();
+    expect((await realCompiler.compile(root, BUILD)).error).toBeNull();
     expect(check(parsed.map, root).edges.e).toMatchObject({ status: 'confirmed', proof: 'compiler' });
+  }, 180_000);
+
+  it('settles C++ from how each file is compiled, and doubts only the files it found errors in', async () => {
+    const root = realpathSync(put(temp(), {
+      'oven.h': 'struct Oven {\n  void heat(int degrees);\n  void heat(char letter);\n};\n',
+      'oven.cc': '#include "oven.h"\nvoid Oven::heat(int degrees) {}\nvoid Oven::heat(char letter) {}\n',
+      'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\nvoid every(void (*what)(Oven&));\nvoid all() { every(bake); }\n',
+      'burn.cc': '#include "oven.h"\nvoid burn(Oven& oven) { oven.heat(\'c\'); oven.explode(); }\n',
+    }));
+    const list = ['oven.cc', 'bake.cc', 'burn.cc'].map((file) => ({ directory: root, file, command: `c++ -Wp,-MMD,.${file}.d -c ${file} -o ${file}.o` }));
+    put(root, { 'compile_commands.json': JSON.stringify(list) });
+    const [build] = await realCompiler.builds(root);
+    expect(build).toMatchObject({ path: 'compile_commands.json' });
+    const r = await realCompiler.compile(root, build!);
+    expect(r).toMatchObject({ covered: 4, total: 4 });
+    expect(r.error).toContain('explode');
+    const said = readCompiled(root)!.files;
+    // `all` calls `every`, and only hands `bake` over.
+    expect(said['bake.cc']).toMatchObject({ calls: [{ from: 'bake.cc#bake', to: 'oven.cc#Oven.heat(char)' }, { from: 'bake.cc#all', to: 'bake.cc#every' }], maybe: [{ from: 'bake.cc#all', to: 'bake.cc#bake' }], not: [{ to: 'oven.cc#Oven.heat', goes: ['oven.cc#Oven.heat(char)'] }] });
+    expect(Object.entries(said).filter(([, f]) => f.partial).map(([f]) => f).sort()).toEqual(['burn.cc', 'oven.h']);
+    expect(readdirSync(root).sort()).toEqual(['bake.cc', 'burn.cc', 'compile_commands.json', 'oven.cc', 'oven.h']);
+  }, 60_000);
+
+  it('follows a call from Swift into Objective-C, and one back', async () => {
+    const root = put(temp(), {
+      'Package.swift': '// swift-tools-version:5.5\nimport PackageDescription\nlet package = Package(name: "Shop", targets: [.target(name: "Till"), .target(name: "Shop", dependencies: ["Till"])])\n',
+      'Sources/Till/include/Till.h': '#import <Foundation/Foundation.h>\n@protocol Clerk\n- (void)tillDidRing:(int)pence;\n@end\n@interface Till : NSObject\n- (void)ring:(int)pence for:(id<Clerk>)clerk;\n@end\nint till_count(void);\n',
+      'Sources/Till/Till.m': '#import "Till.h"\n@implementation Till\n- (void)ring:(int)pence for:(id<Clerk>)clerk { [clerk tillDidRing:pence]; }\n@end\nint till_count(void) { return 1; }\n',
+      'Sources/Shop/Shop.swift': 'import Till\nclass Shop: NSObject, Clerk {\n    func tillDidRing(_ pence: Int32) {}\n    func sell() { Till().ring(3, for: self); _ = till_count() }\n}\n',
+    });
+    expect((await realCompiler.compile(root, BUILD)).error).toBeNull();
+    const said = readCompiled(root)!.files;
+    const from = 'Sources/Shop/Shop.swift#Shop.sell';
+    expect(said['Sources/Shop/Shop.swift']!.calls).toEqual(expect.arrayContaining([{ from, to: 'Sources/Till/Till.m#Till.ring:for:' }, { from, to: 'Sources/Till/Till.m#till_count' }]));
+    expect(said['Sources/Till/Till.m']!.maybe).toContainEqual({ from: 'Sources/Till/Till.m#Till.ring:for:', to: 'Sources/Shop/Shop.swift#Shop.tillDidRing' });
   }, 180_000);
 
   it('can be stopped', async () => {
     const stop = new AbortController();
-    const done = swiftCompiler.compile(shop(temp()), BUILD, { signal: stop.signal, onProgress: () => setTimeout(() => stop.abort(), 100) });
+    const done = realCompiler.compile(shop(temp()), BUILD, { signal: stop.signal, onProgress: () => setTimeout(() => stop.abort(), 100) });
     await expect(done).rejects.toThrow('The build was stopped.');
   }, 60_000);
 });

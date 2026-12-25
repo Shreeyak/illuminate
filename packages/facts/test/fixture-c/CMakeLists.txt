@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(Bakery C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_executable(bakery core/main.cc core/oven.cc core/scale.c)
+target_include_directories(bakery PRIVATE core)

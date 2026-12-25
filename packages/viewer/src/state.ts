@@ -50,7 +50,7 @@ export type State = {
   agent: PageAgent;
   /** Which boxes open into a map of their inside, and which insides are drawn or being drawn. */
   insides: Insides | null;
-  /** What could be built to ask the Swift compiler about calls, and the build running now. */
+  /** What could be built to ask the compiler about calls, and the build running now. */
   compiler: CompilerState | null;
 };
 

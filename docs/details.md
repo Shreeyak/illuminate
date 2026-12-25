@@ -103,12 +103,14 @@ you close its last tab (never while Claude is working), or when you press Stop i
 ```
 npm run illume -- open --repo <dir>            # maps already made in that repo
 npm run illume -- check <map-id> --repo <dir>  # re-check a saved map against the code (exit 1 if a claim fails)
-npm run illume -- compile --repo <dir>         # build its Swift code, so the compiler settles calls the code alone can't
+npm run illume -- compile --repo <dir>         # build its Swift, C, C++ or Objective-C, so the compiler settles calls the code alone can't
 ```
 
-`compile` runs the project's own build scripts, like any build. It picks the likeliest package or Xcode scheme; choose
-another with `--project <path>` and `--scheme <name>`. The page offers the same on an arrow the compiler could settle.
-Builds go in `~/.cache/illuminate/swift/`, which is safe to delete, and never in your repo.
+`compile` runs the project's own build scripts, like any build. It picks the likeliest Swift package, Xcode scheme,
+CMake project or `compile_commands.json` (at the top of the repo or in `build/`; most C and C++ build tools can write
+one); choose another with `--project <path>` and `--scheme <name>`. It needs Xcode, or swift.org's toolchain on Linux,
+for C and C++ too. The page offers the same on an arrow the compiler could settle.
+Builds go in `~/.cache/illuminate/builds/`, which is safe to delete, and never in your repo.
 
 Options: `--port <n>` (default 4317), `--no-open`, `--model <id>` (default `claude-opus-5-5`, or `ILLUMINATE_MODEL`).
 
@@ -151,10 +153,11 @@ What happens behind every map:
    routes, which tables are written). Claude explores with Read/Grep/Glob only and returns the map in a fixed format.
 2. **Check every claim.** `check()` re-reads each cited line, verifies calls, requests and imports against code facts,
    and re-runs the search behind every "nothing does X". Claude gets up to two rounds to fix what didn't hold. Anything
-   still unconfirmed is shown with a "?", never hidden. In Swift, a call that can't be followed for certain is matched
-   by its name and arguments on the cited line, and selecting its arrow says so. You can then have the Swift compiler
-   settle it: illuminate shows what it would build, builds only if you say so, and checks the map again with what the
-   compiler found, for as long as those files stay as they were compiled. The check proves each part is real code; it
+   still unconfirmed is shown with a "?", never hidden. In Swift, C, C++ and Objective-C, a call that can't be followed for
+   certain is matched by its name and arguments on the cited line, and selecting its arrow says so; every call between
+   Swift and Objective-C or C is one of these. You can then have the compiler settle it: illuminate shows what it would
+   build, builds only if you say so, and checks the map again with what the compiler found, for as long as those files
+   stay as they were compiled. The check proves each part is real code; it
    doesn't prove the map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select
    anything and ask, as a conversation: replies are short and lead with the answer, and the map does the explaining (each reply
@@ -169,7 +172,7 @@ What happens behind every map:
 
 | Package | What it does |
 | --- | --- |
-| `@illuminate/facts` | What the code says, read deterministically: imports, symbols, calls, routes, table reads and writes, fetch → route links. TS/JS via oxc, Python, Go and Swift via tree-sitter. Carried over from the hackathon harness with its tests. |
+| `@illuminate/facts` | What the code says, read deterministically: imports, symbols, calls, routes, table reads and writes, fetch → route links. TS/JS via oxc; Python, Go, Swift, C, C++ and Objective-C via tree-sitter. Carried over from the hackathon harness with its tests. |
 | `@illuminate/core` | The map format (`parseMap`), the checker (`check`), map edits, and read-only repo access that never reads secrets. |
 | `@illuminate/server` | The Claude map maker and explainer (Agent SDK, read-only tools, secret guard), fixes, the local HTTP/WebSocket server, and the `illume` CLI. |
 | `@illuminate/viewer` | The React Flow + ELK viewer: the map, walkthrough, answers, fixes and the input bar. |

@@ -657,7 +657,7 @@ body.resizing-bubble { cursor: nwse-resize; user-select: none; }
 .inside-making { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--ai); font-size: 13px; }
 .inside-making .link-btn { flex: none; }
 .elapsed { font-variant-numeric: tabular-nums; }
-/* Asking the Swift compiler (compiler-card.tsx): what would be built, before anything runs. */
+/* Asking the compiler (compiler-card.tsx): what would be built, before anything runs. */
 .build-ask { display: grid; gap: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
 .build-ask p { margin: 0; }
 .build-ask select { font: inherit; max-width: 100%; }
