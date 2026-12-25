@@ -175,6 +175,44 @@ describe('the index of C, C++ and Objective-C', () => {
     expect(r).toMatchObject({ calls: [], maybe: ['a.cc#bake -> oven.cc#Oven.heat', 'a.cc#bake -> oven.cc#Oven.heat(char)'], not: [] });
   });
 
+  it('settles on no function by a call in a template that can also reach one beside the type it is made for', () => {
+    // `bake(loaf)` calls `shop::ring`, and clang names only the `ring` that is there when it reads the template.
+    const said = (bake: string, usr = 'c:@FT@>1#Tbake#t0.0#v#') => {
+      const files = { 'a.cc': `void ring(int n) {}\n${bake}\nnamespace shop { struct Loaf {}; void ring(Loaf l) {} }\n` };
+      const defines: Said[] = [{ on: 'ring(int n)', name: 'ring', usr: 'int', kind: 'function' }, { on: bake, at: 'bake', name: 'bake', usr, kind: 'function' }, { on: 'ring(Loaf l)', name: 'ring', usr: 'loaf', kind: 'function' }];
+      const r = linked(files, [['a.cc', { defines, uses: [{ on: bake, at: 'ring', name: 'ring', usr: 'int', kind: 'function' }] }]]).of('a.cc');
+      return [r.calls, r.maybe, r.not.map((n) => n.to)];
+    };
+    const open = [[], ['a.cc#bake -> a.cc#ring'], []];
+    expect(said('template <class T> void bake(T t) { ring(t); }')).toEqual(open);
+    expect(said('void bake() { auto each = [](auto t) { ring(t); }; }', 'c:@F@bake#')).toEqual(open);
+    // With its whole name, or outside a template, it is the one clang names.
+    expect(said('template <class T> void bake(T t) { ::ring(t); }').slice(0, 2)).toEqual([['a.cc#bake -> a.cc#ring'], []]);
+    expect(said('void bake(int t) { ring(t); }', 'c:@F@bake#I#')).toEqual([['a.cc#bake -> a.cc#ring'], [], ['a.cc#ring(Loaf)']]);
+  });
+
+  it('doesn\'t take the type a template is made for by default for the only one', () => {
+    const files = { 'a.cc': 'struct Till {\n  static void ring(int n) {} // till\n};\nstruct Bell {\n  static void ring(int n) {} // bell\n};\ntemplate <class T = Till> void open() { T::ring(1); }\n' };
+    const ring = (on: string, usr: string): Said => ({ on, at: 'ring', name: 'ring', usr, kind: 'method' });
+    const defines: Said[] = [ring('ring(int n) {} // till', 'till'), ring('ring(int n) {} // bell', 'bell'), { on: 'void open', at: 'open', name: 'open', usr: 'c:@FT@>1#Topen#v#', kind: 'function' }];
+    const r = linked(files, [['a.cc', { defines, uses: [ring('T::ring(1)', 'till')] }]]);
+    expect(r.facts['a.cc']!.maybe!.map((m) => m.to)).toContain('a.cc#Bell.ring');
+    expect(r.of('a.cc')).toMatchObject({ calls: [], maybe: ['a.cc#open -> a.cc#Till.ring'], not: [] });
+  });
+
+  it('rules out no class that may follow a template by a call of a virtual method, since clang doesn\'t say that it does', () => {
+    const files = { 'a.cc': 'struct Sink {\n  virtual void empty() {}\n};\ntemplate <class M> struct Safe : Sink {};\ntemplate <class M> struct File : Safe<M> {\n  void empty() override {} // file\n};\nstruct Null : Safe<int> {\n  void empty() override {} // null\n};\nstruct Bin {\n  void empty() {} // bin\n};\nvoid flush(Sink& s) { s.empty(); }\n' };
+    const empty = (on: string, usr: string): Said => ({ on, at: 'empty', name: 'empty', usr, kind: 'method' });
+    const defines = [empty('virtual void empty', 'c:@S@Sink@F@empty#'),empty('empty() override {} // file', 'c:@ST>1#T@File@F@empty#'), empty('empty() override {} // null', 'c:@S@Null@F@empty#'), empty('empty() {} // bin', 'c:@S@Bin@F@empty#')];
+    const text = printed(files, [['a.cc', { defines, uses: [empty('s.empty(); }', 'c:@S@Sink@F@empty#')] }]], [['c:@S@Null@F@empty#', 'c:@S@Safe>#I@F@empty#']]);
+    const host = { files: () => ['a.cc'], read: () => files['a.cc'] };
+    const own = extractTreeSitter('a.cc', files['a.cc'], host).facts;
+    const facts = { 'a.cc': { ...own, maybe: ['File', 'Null', 'Bin'].map((c) => ({ from: 'a.cc#flush', to: `a.cc#${c}.empty` })) } };
+    const not = (row: string) => compiledCalls(parseCompilerIndex(row, '/repo'), facts, host.read)['a.cc']!.not.map((n) => n.to);
+    expect(not(text)).toEqual(['a.cc#File.empty', 'a.cc#Null.empty', 'a.cc#Bin.empty']);
+    expect(not(text.replace(/^R/m, 'V'))).toEqual(['a.cc#Bin.empty']);
+  });
+
   it('keeps an Objective-C message open to every class with that method', () => {
     const files = { 'a.m': 'void open(void) { [find() ring]; }\n', 'b.m': '@implementation LoudTill\n- (void)ring {}\n@end\n' };
     // A subclass can have it in a category, and then the index doesn't tie it to the method it runs instead of.

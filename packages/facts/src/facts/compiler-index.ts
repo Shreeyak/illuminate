@@ -11,8 +11,8 @@ export type CompiledFile = {
   calls: { from: string; to: string }[];
   /**
    * A call to a protocol's requirement, or to a method that is overridden: which of these runs is only known then. In
-   * C, C++ and Objective-C also a function that is only handed over by name, and in a C++ template each overload a call
-   * could reach.
+   * C, C++ and Objective-C also a function that is only handed over by name, and in a C++ template what a call reaches as
+   * far as clang can say.
    */
   maybe: { from: string; to: string }[];
   /** Links the code alone suggested and the compiler says are wrong: `from` calls `goes` by that name, never `to`. */
@@ -25,7 +25,7 @@ export type CompiledFile = {
 };
 export type CompiledCalls = Record<string, CompiledFile>;
 
-type Name = { line: number; column: number; usr: string; name: string; kind: number; /** Named without being called: a function handed over. */ handed?: true };
+type Name = { line: number; column: number; usr: string; name: string; kind: number; /** Named without being called: a function handed over. */ handed?: true; /** A call of a virtual C++ method, which can run one that overrides it. */ virtual?: true };
 type IndexedFile = {
   path: string;
   /** When the compiler last wrote it (epoch ms). */
@@ -36,7 +36,7 @@ type IndexedFile = {
   references: Name[];
 };
 export type CompilerIndex = { files: IndexedFile[]; /** A declaration, and what it overrides or implements. */ overrides: Map<string, Set<string>> };
-const ROWS: Record<string, 'definitions' | 'declarations' | 'references'> = { D: 'definitions', C: 'declarations', R: 'references', G: 'references', U: 'references' };
+const ROWS: Record<string, 'definitions' | 'declarations' | 'references'> = { D: 'definitions', C: 'declarations', R: 'references', G: 'references', U: 'references', V: 'references' };
 
 /** Reads what the index reader prints (`compiler-index-reader.ts` in the server): one tab-separated line per fact. */
 export function parseCompilerIndex(text: string, root: string): CompilerIndex {
@@ -58,7 +58,7 @@ export function parseCompilerIndex(text: string, root: string): CompilerIndex {
       const file = files.at(-1);
       const isSwift = file?.path.endsWith('.swift');
       // What clang only guessed is left out, as if it had said nothing there. Swift knows what it calls.
-      if (what !== 'G' || isSwift) file?.[ROWS[what]!].push({ line: Number(f[0]), column: Number(f[1]), kind: Number(f[2]), usr: f[3]!, name: f[4]!.replace(/\(.*$/, ''), ...(what === 'U' && !isSwift && { handed: true as const }) });
+      if (what !== 'G' || isSwift) file?.[ROWS[what]!].push({ line: Number(f[0]), column: Number(f[1]), kind: Number(f[2]), usr: f[3]!, name: f[4]!.replace(/\(.*$/, ''), ...(what === 'U' && !isSwift && { handed: true as const }), ...(what === 'V' && { virtual: true as const }) });
     }
   }
   return { files, overrides };
@@ -78,11 +78,12 @@ export function calledAs(symbol: string): string[] {
   return [...(own === 'init' ? path.slice(-2) : [own.replace(/:.*$/, '')]), ...(property ? [property[1]!.toLowerCase() + property[2]!, property[1]! + property[2]!] : [])];
 }
 
+const FUNCTION = 12;
 const CONSTRUCTOR = 22;
 /** Enum, struct, class: what a reference beside a constructor's names. */
 const TYPES = new Set([5, 6, 7]);
 /** Functions and methods of every sort, constructors, destructors and conversions. */
-const CALLABLE = new Set([12, 16, 17, 18, CONSTRUCTOR, 23, 24]);
+const CALLABLE = new Set([FUNCTION, 16, 17, 18, CONSTRUCTOR, 23, 24]);
 /** The last part of a symbol's name, without what tells overloads apart: `Oven.init(racks:)` → `init`. */
 const baseOf = (s: SymbolFact) => {
   const own = s.name.replace(/~\d+$/, '').replace(/\([^)]*\)$/, '');
@@ -165,18 +166,36 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
     }
   }
 
-  const known = new Set([...defined.values()].flatMap((ids) => [...ids]));
+  /** What the compiler calls each symbol whose code it read. */
+  const usrsOf = new Map<string, Set<string>>();
+  for (const [usr, ids] of defined) for (const id of ids) put(usrsOf, id, usr);
   const out: CompiledCalls = {};
   for (const f of placed) {
     const calls = new Map<string, { from: string; to: string }>();
     const maybe = new Map<string, { from: string; to: string }>();
     /** Per caller and name: what the compiler says that name is there. */
-    const named = new Map<string, { usrs: Set<string>; to: Set<string> }>();
+    const named = new Map<string, { usrs: Set<string>; to: Set<string>; virtual?: true }>();
     const typesAt = new Map(f.references.filter((r) => TYPES.has(r.kind)).map((r) => [`${r.line}:${r.column}`, r.usr]));
     // In a C++ template, a call whose overload depends on what it is made for: clang names every one it could be.
     const overloads = new Map<string, Set<string>>();
     const placeOf = (r: Name) => `${r.line}:${r.column}:${r.name}`;
     if (!f.path.endsWith('.swift')) for (const r of f.references) if (r.kind !== CONSTRUCTOR && CALLABLE.has(r.kind)) put(overloads, placeOf(r), r.usr);
+    /** What is written as a template: a function or class by its id, and a function that makes a `[](auto x) {…}`. */
+    const templates = [
+      ...new Set(f.definitions.filter((d) => /^c:.*@(?:FT|ST|SP)[@>]/.test(d.usr)).map((d) => f.around(f.at(d.line, d.column)))),
+      ...f.path.endsWith('.swift') ? [] : f.own.symbols.filter((s) => hasCode(s) && /\]\s*(?:<[^<>]*>\s*)?\([^()]*\bauto\b/.test(f.source.slice(s.span.start, s.span.end))),
+    ];
+    /**
+     * Whether a call in a template can reach more than clang names there. For a method clang may go by the type the
+     * template is made for by default (`Factory::make()`), and `ring(loaf)` is also looked for beside the type of `loaf`,
+     * once that is known. Not so for a function given nothing, or called by its whole name (`shop::ring`).
+     */
+    const open = (r: Name) => {
+      if (!CALLABLE.has(r.kind) || r.kind === CONSTRUCTOR || !templates.length) return false;
+      const offset = f.at(r.line, r.column);
+      if (!templates.some((s) => s && s.span.start <= offset && offset < s.span.end)) return false;
+      return r.kind !== FUNCTION || !/::\s*$/.test(f.source.slice(Math.max(0, offset - 20), offset)) && !/^\s*\(\s*\)/.test(f.source.slice(offset + r.name.length, offset + r.name.length + 20));
+    };
     for (const r of f.references) {
       const offset = f.at(r.line, r.column);
       const from = f.around(offset)?.id ?? f.path;
@@ -184,9 +203,10 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
       const key = `${from}\u0000${r.name}`;
       const seen = named.get(key) ?? named.set(key, { usrs: new Set(), to: new Set() }).get(key)!;
       seen.usrs.add(r.usr);
+      if (r.virtual) seen.virtual = true;
       for (const id of to) seen.to.add(id);
       const link = (map: typeof calls, id: string) => { if (id !== from) map.set(`${from}\u0000${id}`, { from, to: id }); };
-      for (const id of to) if (hasCode(symbols.get(id)!) || implementers.has(r.usr)) link(to.length > 1 || r.handed || (overloads.get(placeOf(r))?.size ?? 0) > 1 ? maybe : calls, id);
+      for (const id of to) if (hasCode(symbols.get(id)!) || implementers.has(r.usr)) link(to.length > 1 || r.handed || (overloads.get(placeOf(r))?.size ?? 0) > 1 || open(r) ? maybe : calls, id);
       if (r.kind === CONSTRUCTOR) {
         // In C++ the type isn't written where its constructor is called (`Oven oven(3)`), but is part of its id.
         const type = typesAt.get(`${r.line}:${r.column}`) ?? r.usr.slice(0, Math.max(0, r.usr.lastIndexOf('@F@')));
@@ -198,13 +218,13 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
 
     /**
      * Whether the compiler says what is meant at every place in `caller` that could name `to`. It says nothing about
-     * what `#if` left out of this build, about most of what a macro makes, or about a template until it is used, so it
-     * can't rule out a call there. Nor can it with a name that leads into this repo, but to nothing the facts list: a
+     * what `#if` left out of this build, about most of what a macro makes, or enough about most calls in a template
+     * (`open`), so it can't rule out a call there. Nor can it with a name that leads into this repo, but to nothing the facts list: a
      * member of a template made for some type (`>` in its id) has an id of its own. And an Objective-C
      * message can run any class's method of that name: a subclass or a protocol's follower may have it in a category,
      * which the index doesn't tie to the method it stands in for.
      */
-    const leads = (n: Name) => !CALLABLE.has(n.kind) || (!/^c:objc\(|objc\(pl\)/.test(n.usr) && (declared(n.usr).length || !(unlisted.has(n.usr) || /^c:.*>/.test(n.usr))));
+    const leads = (n: Name) => !open(n) && (!CALLABLE.has(n.kind) || (!/^c:objc\(|objc\(pl\)/.test(n.usr) && (declared(n.usr).length || !(unlisted.has(n.usr) || /^c:.*>/.test(n.usr)))));
     const said = new Set([...f.definitions, ...f.declarations, ...f.references.filter(leads)].map((n) => f.at(n.line, n.column)));
     const everywhere = (caller: SymbolFact | undefined, to: string) => {
       const start = caller?.span.start ?? 0;
@@ -218,12 +238,14 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
       const target = symbols.get(to);
       const caller = symbols.get(from);
       const key = `${from}\u0000${to}`;
-      if (!target || !hasCode(target) || !known.has(to) || calls.has(key) || maybe.has(key)) continue;
+      if (!target || !hasCode(target) || !usrsOf.has(to) || calls.has(key) || maybe.has(key)) continue;
       // A C++ constructor is named like its type, and can run wherever the type is named (`std::make_shared<Oven>(3)`).
       const path = pathOf(to);
       if (path.at(-1) === path.at(-2)) continue;
       const there = named.get(`${from}\u0000${baseOf(target)}`);
       if (!there || !everywhere(caller, to) || [...(implemented.get(to) ?? [])].some((usr) => there.usrs.has(usr))) continue;
+      // Clang doesn't say what a class made from a template, or following one (`>` in the ids), overrides there.
+      if (there.virtual && [...(usrsOf.get(to) ?? []), ...(implemented.get(to) ?? [])].some((usr) => usr.includes('>'))) continue;
       not.push({ from, to, goes: [...there.to] });
     }
     const prev = out[f.path];

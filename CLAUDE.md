@@ -150,9 +150,11 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   while the files on both ends of a call are still as compiled: a call only the compiler shows is confirmed with the
   proof `compiler`, one it says goes elsewhere is not confirmed and says where, and what the build leaves
   open stays matched by name: a call to a protocol (which type runs isn't known until then), a C, C++ or Objective-C
-  function that is only handed over (`every(ring)`), and a call in a C++ template that could reach several overloads. It rules a call out only when it says what is meant at every
-  place the caller writes that name, so not where `#if` left code out, in most macros, or in a template it hasn't worked
-  out; and never a C++ constructor (`std::make_shared<Oven>(3)` names only the type), an Objective-C method (any class can
+  function that is only handed over (`every(ring)`), and most
+  calls in a C++ template (clang names what it can see there, or goes by the type the template is made for by default).
+  It rules a call out only when it says what is meant at every place the caller writes that name, so not where `#if`
+  left code out, in most macros, or by most names in a template; nor, by a call of a virtual method, a class that is or
+  follows a template (clang doesn't say what those override); and never a C++ constructor (`std::make_shared<Oven>(3)` names only the type), an Objective-C method (any class can
   have it), or anything in a file whose build failed (`partial`): the compiler indexes code with errors in it too, without
   the calls it couldn't work out. A new overload in a third file can change what a call means without changing either end; that isn't
   noticed until the next build. On a map of a change, a call only the compiler shows goes by its lines, since only one
