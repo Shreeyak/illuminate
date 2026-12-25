@@ -8,6 +8,7 @@ import { ChatAsk, Composer } from './composer';
 import { Dock } from './dock';
 import { ConversationButton } from './history';
 import { SelectionBubble } from './bubble';
+import { BuildStatus, CompilerCard } from './compiler-card';
 import { ExportMenu } from './export-menu';
 import type { Version } from './views';
 import { hintSeen, useHint } from './hint';
@@ -247,6 +248,14 @@ function MapScreen({ mapId, onStopped }: { mapId: string; onStopped: () => void 
     [],
   );
 
+  // A build that ended may have settled calls on this map: check it again, so its arrows change where they are.
+  const building = !!s.compiler?.building;
+  const wasBuilding = useRef(false);
+  useEffect(() => {
+    if (wasBuilding.current && !building) api.recheck(mapId).catch((e: Error) => dispatch({ type: 'error', message: e.message }));
+    wasBuilding.current = building;
+  }, [building, mapId]);
+
   // When questions are asked in the agent's chat (Codex), the page tells illuminate what is selected and which
   // walkthrough stop is on screen, a moment after it changes, so a question asked there is about it.
   const tourStep = s.map && s.tour !== null ? s.map.tour[s.tour]?.title ?? null : null;
@@ -388,6 +397,7 @@ function MapScreen({ mapId, onStopped }: { mapId: string; onStopped: () => void 
           <MapSwitcher mapId={mapId} question={s.map?.question ?? s.job?.question ?? ''} making={s.job?.kind === 'make'} />
         </div>
         <MapStatus report={s.report} />
+        <BuildStatus compiler={s.compiler} />
         {drawn && <ExportMenu mapId={mapId} map={drawn} report={s.report} added={added} version={version} splits={splits} />}
         <a className="pill-btn" href={pageUrl()} title="Ask a new question and make a map for it">New map</a>
         <StopButton busy={!!s.job} agentName={s.agent.name} onStopped={onStopped} onError={(message) => dispatch({ type: 'error', message })} />
@@ -411,6 +421,7 @@ function MapScreen({ mapId, onStopped }: { mapId: string; onStopped: () => void 
                     </>
                   )
                     : selectedArea ? <InsideCard key={`area:${selectedArea}`} mapId={mapId} box={selectedArea} area name={drawn.areas.find((a) => a.id === selectedArea)?.label ?? selectedArea} insides={s.insides} agent={s.agent} inBubble onOpen={() => onOpen(selectedArea, true)} />
+                    : s.selection.edges.length === 1 ? <CompilerCard key={s.selection.edges[0]} check={s.report?.edges[s.selection.edges[0]!]} compiler={s.compiler} />
                     : null
                 } />
               )}

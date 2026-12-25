@@ -107,6 +107,9 @@ Other commands:
 - `illume open [<map-id>]` opens those maps in the user's browser (one map, or the list of all of them).
 - `illume check <map-id>` re-checks a saved map against the current code and prints anything that no longer holds.
   It exits with 1 if a claim fails, so it can run in CI.
+- `illume compile` builds a Swift project so the compiler can settle calls the code alone can't. It runs the project's
+  own build scripts, so never run it yourself unless the user asks for it: tell them it exists, or point them to "Check
+  with the Swift compiler" on the arrow.
 
 ## Notes
 

@@ -19,6 +19,7 @@ import {
   type SymbolFact,
 } from '@illuminate/facts';
 import { commitInfo, createBaseReader, lineDiff, type BaseReader } from './base';
+import { compiledFor } from './compiled';
 import { isAddition, type CodeMap, type Evidence, type MapAbsence, type MapEdge, type MapNode, type Proposal } from './format';
 import { createRepoReader, isSecretPath, type RepoReader } from './repo';
 import { checkPage, checkScreen, type PageCheck, type ScreenCheck } from './screens';
@@ -36,9 +37,10 @@ export type Status = 'confirmed' | 'unconfirmed' | 'proposed';
 export type ProposalCheck = { kind: Proposal['kind']; state: 'pending' | 'done' };
 /**
  * `fact`: the extracted code facts back the claim. `text`: the cited lines say what the claim says. `name`: the cited
- * line calls something of that name, and the facts can't tell for certain that it is this one.
+ * line calls something of that name, and the facts can't tell for certain that it is this one. `compiler`: only the
+ * Swift compiler shows it, from the last build the person asked for (`compiled.ts`).
  */
-export type Proof = 'fact' | 'text' | 'name';
+export type Proof = 'fact' | 'text' | 'name' | 'compiler';
 export type EvidenceCheck = { file: string; line: number; ok: boolean; foundAt: number | null; reason: string | null };
 /**
  * On a map of a change (`since`): how this box or arrow differs from that commit, worked out from the two versions of
@@ -46,7 +48,16 @@ export type EvidenceCheck = { file: string; line: number; ok: boolean; foundAt: 
  * lines, see `lineDiff`). `removed`: the map says it has gone, and it was there then and isn't now.
  */
 export type ChangeCheck = { kind: 'added' | 'changed' | 'removed'; diff?: string[] };
-export type ClaimCheck = { status: Status; proof: Proof | null; evidence: EvidenceCheck[]; reasons: string[]; proposal?: ProposalCheck; change?: ChangeCheck };
+export type ClaimCheck = {
+  status: Status;
+  proof: Proof | null;
+  evidence: EvidenceCheck[];
+  reasons: string[];
+  proposal?: ProposalCheck;
+  change?: ChangeCheck;
+  /** A Swift call the facts can't settle, and the compiler could if the person lets illuminate build the code as it is now. */
+  askCompiler?: true;
+};
 /** What a map of a change is compared with. `commit` is null when `ref` names no commit in this repo. */
 export type SinceCheck = { ref: string; commit: string | null; date: string | null; subject: string | null };
 /** `searched` is how many files the search covered, so a person can judge whether it looked widely enough. */
@@ -148,19 +159,24 @@ export function settledProposals(report: CheckReport): { id: string; what: 'box'
   return [...of('box', report.nodes), ...of('arrow', report.edges)];
 }
 
-/** Facts per file, extracted on demand and cached for one check. */
+/**
+ * Facts per file, extracted on demand and cached for one check. What the Swift compiler said is part of them wherever
+ * the source is still what it compiled, in either version.
+ */
 function factsFor(repo: RepoReader, exists: Exists, base?: BaseReader) {
+  const compiled = compiledFor(repo.root, repo.text);
   const index = createFactsIndex(repo.root, exists, repo.text, [], base && { files: () => base.files().filter((f) => !matchesAny(DEFAULT_IGNORE, f)), preload: base.preload });
   const cache = new Map<string, FileFacts | null>();
   const get = (file: string): FileFacts | null => {
     if (!cache.has(file)) {
       const text = repo.text(file);
-      cache.set(file, text === null ? null : index.extract(file, text).facts);
+      cache.set(file, text === null ? null : compiled.merge(index.extract(file, text).facts));
     }
     return cache.get(file) ?? null;
   };
   return {
     get,
+    compiled,
     /** Calls made in `file`, settled against the symbols of `file` and `others`. */
     calls(file: string, others: readonly string[]): CallFact[] {
       const own = get(file);
@@ -269,7 +285,8 @@ function checkGone(cmp: Compare | null, at: (side: Side) => ClaimCheck, stillThe
   const was = at(cmp.base);
   if (was.status !== 'confirmed') return fail(was.evidence, was.reasons.map((r) => `in the code as it was: ${r}`));
   if (stillThere(cmp.base)) return fail(was.evidence, ['it is still in the code, so it wasn\'t removed (drop `removed`)']);
-  return { ...was, change: { kind: 'removed' } };
+  const { askCompiler: _, ...then } = was; // a build now says nothing about the code then
+  return { ...then, change: { kind: 'removed' } };
 }
 
 /** Whether `text` is on some line of `file` in that version of the code. */
@@ -366,9 +383,11 @@ function factBacked(e: MapEdge, byId: ReadonlyMap<string, MapNode>): boolean {
 }
 
 function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cmp: Compare | null, window: number): ClaimCheck {
-  const inFacts = (side: Side) => factBacked(e, byId) && checkEdgeNow({ ...e, evidence: [] }, byId, side.repo, side.facts, window).status === 'confirmed';
-  // A call matched by name in either version goes by its lines: the facts can lose or find one that hasn't changed.
-  const byLines = (side: Side) => !factBacked(e, byId) || (e.kind === 'calls' && mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
+  const proofIn = (side: Side) => (factBacked(e, byId) ? checkEdgeNow({ ...e, evidence: [] }, byId, side.repo, side.facts, window).proof : null);
+  const inFacts = (side: Side) => proofIn(side) !== null;
+  // A call matched by name in either version goes by its lines: the facts can lose or find one that hasn't changed. So
+  // does one that only the compiler shows, since it compiled one version of the code and not the other.
+  const byLines = (side: Side) => !factBacked(e, byId) || proofIn(side) === 'compiler' || (e.kind === 'calls' && mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
   if (e.removed) {
     // Gone when the facts no longer show it, or (for an arrow only its lines prove) when a line it cites has gone.
     const stillThere = (base: Side) => inFacts(now) || ((byLines(now) || byLines(base)) && e.evidence.every((x) => hasLine(now, x.file, x.text)));
@@ -416,12 +435,22 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
   if (e.kind === 'calls') {
     if (!from.symbol || !to.symbol) return result(evidence, reasons, 'text');
     const calls = facts.calls(fileOf(from.symbol), [fileOf(to.symbol)]);
-    if (calls.some((c) => within(c.from, from.symbol!) && c.to === to.symbol)) return result(evidence, reasons, 'fact');
+    const made = calls.filter((c) => within(c.from, from.symbol!) && c.to === to.symbol);
+    if (made.length) return result(evidence, reasons, made.every((c) => c.confidence === 'typed') ? 'compiler' : 'fact');
+    const goes = facts.compiled.ruledOut(from.symbol, to.symbol);
+    if (goes) {
+      reasons.push(`the Swift compiler says ${from.symbol} calls ${goes.length ? goes.join(' and ') : 'something outside this repo'} by that name, not ${to.symbol}`);
+      return result(evidence, reasons, 'compiler');
+    }
     // A call the facts can't follow is not a missing call: the cited line has to show it instead.
     const may = mayCall(facts, from.symbol, to.symbol);
-    if (may && namesCall(repo, evidence, from.symbol, to.symbol)) return result(evidence, reasons, 'name');
+    const [fromFile, toFile] = [fileOf(from.symbol), fileOf(to.symbol)];
+    // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler.
+    const ask = (may || !isAddition(e)) && [fromFile, toFile].every((f) => f.endsWith('.swift') && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
+    const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }) });
+    if (may && namesCall(repo, evidence, from.symbol, to.symbol)) return unsure('name');
     reasons.push(may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
-    return result(evidence, reasons, 'fact');
+    return unsure('fact');
   }
 
   const fromFile = from.symbol ? fileOf(from.symbol) : from.evidence[0]!.file;

@@ -80,7 +80,7 @@ export const duration = (ms: number): string => {
 };
 
 /** How long the job has been going, ticking each second (from when the server started it, so a reload keeps counting). */
-function Elapsed({ since }: { since?: number }) {
+export function Elapsed({ since }: { since?: number }) {
   const [start] = useState(() => since ?? Date.now());
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -471,7 +471,7 @@ export function Selected({ mapId, map, report, ids, area, onClose, extra }: { ma
     <Card eyebrow={what} title={nameOf(map, id)} tone={gap ? 'dead' : undefined} className="card-selected">
       {close}
       {node?.explain?.concept && <Markdown text={node.explain.concept} className="depth-text" />}
-      {extra}
+      {!edge && extra}
       {edge && <LoopNote map={map} edgeId={edge.id} />}
       {node && screenOf(report, node.id) && <ScreenView show={screenOf(report, node.id)!} name={node.name} />}
       {proposal && (
@@ -510,8 +510,11 @@ export function Selected({ mapId, map, report, ids, area, onClose, extra }: { ma
           Searched {gapCheck.searched ?? '?'} {gapCheck.searched === 1 ? 'file' : 'files'}{gap.search.paths ? <> in <code>{gap.search.paths.join(', ')}</code></> : ' (the whole repo)'} for <code>{gap.search.pattern}</code>: {gapCheck.found} {gapCheck.found === 1 ? 'match' : 'matches'}.
         </p>
       )}
-      {c && 'proof' in c && c.proof === 'name' && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.</p>}
+      {c && 'proof' in c && c.proof === 'name' && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.{!c.askCompiler && change?.kind !== 'removed' && ' The last build couldn\'t settle it either: usually that means the call goes through a protocol, or a method that can be overridden, so which one runs is only decided while the app runs.'}</p>}
+      {c && 'proof' in c && c.proof === 'compiler' && <p className="muted small">Confirmed by the Swift compiler, from the last build of this code.</p>}
       {c && c.status === 'unconfirmed' && <div className="warn small">Couldn't confirm against the code: {c.reasons.join('; ')}</div>}
+      {/* An arrow's extra (asking the compiler) answers the doubt just above it. */}
+      {edge && extra}
       {evidence.length > 0 && (
         <div className="basis">
           <div className="eyebrow">{change?.kind === 'removed' ? `In the code as it was at ${since}` : 'In the code'}</div>

@@ -655,7 +655,15 @@ body.resizing-bubble { cursor: nwse-resize; user-select: none; }
 .key-off { color: var(--muted); }
 .key-off .key-swatch { opacity: 0.35; }
 .inside-making { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--ai); font-size: 13px; }
+.inside-making .link-btn { flex: none; }
 .elapsed { font-variant-numeric: tabular-nums; }
+/* Asking the Swift compiler (compiler-card.tsx): what would be built, before anything runs. */
+.build-ask { display: grid; gap: 10px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.build-ask p { margin: 0; }
+.build-ask select { font: inherit; max-width: 100%; }
+.build-command { font-size: 12px; overflow-wrap: anywhere; }
+.build-error { margin: 4px 0 0; max-height: 160px; overflow: auto; font-size: 11.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.map-status.building { display: inline-flex; align-items: center; gap: 8px; color: var(--ai); }
 /* Going to a map next to this one slides sideways (RelatedEdges); an inside zooms instead. */
 .canvas.slide-out-on { animation: slide-out-on 180ms ease-in forwards; }
 .canvas.slide-out-back { animation: slide-out-back 180ms ease-in forwards; }

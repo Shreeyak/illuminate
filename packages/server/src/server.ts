@@ -10,9 +10,10 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, openable, openableAreas, readCapture, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
+import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, openable, openableAreas, readCapture, readCompiled, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
 import { initTreeSitter } from '@illuminate/facts';
 import { sdkAgent, type Agent, type Progress } from './agent';
+import { swiftCompiler, type Compiler, type CompileResult, type SwiftBuild } from './compiler';
 import { answer, type Answer, type Selection } from './explainer';
 import { applyFix, connectAfterFix, undoFix, type AppliedFix, type FixProposal } from './fixes';
 import { headCommit } from './git';
@@ -56,14 +57,26 @@ export type Insides = InsideSet & {
    */
   grown?: { id: string; question: string; title?: string; near?: string[] }[];
 };
+/**
+ * The Swift compiler, for calls the code alone can't settle: the build running now, and how the last one ended (after a
+ * restart, only when it was). One build at a time, for the whole repo.
+ */
+export type CompilerNow = {
+  building: { label: string; text: string; /** Epoch ms. */ startedAt: number } | null;
+  last: ({ /** Epoch ms. */ at: number } & Partial<CompileResult>) | null;
+};
+/** What a map's page needs to offer a build: `builds` are what it may ask for. */
+export type CompilerState = CompilerNow & { builds: SwiftBuild[] };
 /** Whether an answer changed the map itself (drew on it, put a screen on a box, marked a proposal). */
 const drewOnMap = (a: Answer): boolean => !!(a.added.length || a.screens?.length || a.proposed?.length);
 
 export type ServerEvent =
   | { type: 'agent'; agent: PageAgent }
+  /** A build the person asked for started, got further, or ended (then every map may check out differently). */
+  | ({ type: 'compiler' } & CompilerNow)
   | { type: 'job'; mapId: string; job: JobKind; status: 'started' | 'done' | 'failed'; question: string; error?: string; fromChat?: boolean; /** When it started (epoch ms), on `started`. */ at?: number }
   | { type: 'progress'; mapId: string; job: JobKind; kind: string; text: string }
-  | { type: 'map'; mapId: string; meta: MapMeta; map: CodeMap; report: CheckReport; insides?: Insides }
+  | { type: 'map'; mapId: string; meta: MapMeta; map: CodeMap; report: CheckReport; insides?: Insides; compiler?: CompilerState | null }
   /** Which of a map's boxes have an inside drawn, or being drawn, changed. */
   | { type: 'insides'; mapId: string; insides: Insides }
   | { type: 'answer'; mapId: string; answer: Answer }
@@ -82,6 +95,8 @@ export type ServerOptions = {
   viewerDir?: string;
   /** How much a box must have inside it to open (`openable` in core); its defaults otherwise. Tests use a small app. */
   openable?: OpenableOptions;
+  /** Builds Swift code when the person asks (default: the toolchain on this machine). */
+  compiler?: Compiler;
   /**
    * Stop on its own when nobody is looking: no illuminate tab open and no job running, for `afterLastTabMs` (default 30 s,
    * long enough for a reload) once a tab has connected, or `beforeFirstTabMs` (default 10 min) if none ever has.
@@ -170,6 +185,11 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     seen = { mapId, at: Date.now() };
   };
 
+  const compiler = o.compiler ?? swiftCompiler;
+  /** The build running now: only ever one the person started, and Stop on the page or closing illuminate ends it. */
+  let build: { now: NonNullable<CompilerNow['building']>; stop: AbortController; done: Promise<void> } | null = null;
+  let lastBuild: CompilerNow['last'] = null;
+
   // ---------------------------------------------------------------- stopping
   let closing: Promise<void> | null = null;
   let visited = false;
@@ -178,10 +198,10 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = null;
-    if (!o.autoStop || closing || clients.size || jobs.size) return;
+    if (!o.autoStop || closing || clients.size || jobs.size || build) return;
     const ms = visited ? (o.autoStop.afterLastTabMs ?? 30_000) : (o.autoStop.beforeFirstTabMs ?? 600_000);
     idleTimer = setTimeout(() => {
-      if (!clients.size && !jobs.size) void stopSelf('idle');
+      if (!clients.size && !jobs.size && !build) void stopSelf('idle');
     }, ms);
   };
   const endJob = (mapId: string) => {
@@ -233,10 +253,52 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   };
   const publishMap = (stored: StoredMap) => {
     const report = check(stored.map, root);
-    broadcast({ type: 'map', mapId: stored.meta.id, meta: stored.meta, map: stored.map, report, insides: insidesOf(stored) });
+    broadcast({ type: 'map', mapId: stored.meta.id, meta: stored.meta, map: stored.map, report, insides: insidesOf(stored), compiler: compilerFor(stored.map) });
     return report;
   };
   const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+  const compilerNow = (): CompilerNow => {
+    const saved = lastBuild ? null : readCompiled(root);
+    return { building: build?.now ?? null, last: lastBuild ?? (saved && { at: Date.parse(saved.builtAt) }) };
+  };
+  /** What can be built here: looked up as the server starts, and again whenever a map is opened. */
+  let builds: SwiftBuild[] = [];
+  const findBuilds = async () => (builds = await compiler.builds(root).catch(() => []));
+  void findBuilds();
+  /** Null for a map without Swift, or where Swift can't be built. */
+  function compilerFor(map: CodeMap): CompilerState | null {
+    const swift = map.edges.some((e) => e.evidence.some((x) => x.file.endsWith('.swift')));
+    return swift && builds.length ? { ...compilerNow(), builds } : null;
+  }
+  /** Builds what the person said yes to. The pages check their maps again when it ends (`recheck`). */
+  function startBuild(what: SwiftBuild) {
+    if (build) throw new HttpError(409, 'A build is already running.');
+    const stop = new AbortController();
+    const now = { label: what.label, text: 'Starting the build', startedAt: Date.now() };
+    const tell = () => broadcast({ type: 'compiler', ...compilerNow() });
+    const done = (async () => {
+      try {
+        const r = await compiler.compile(root, what, {
+          signal: stop.signal,
+          onProgress: (text) => {
+            if (!build || build.now.text === text) return;
+            build.now = { ...build.now, text };
+            tell();
+          },
+        });
+        lastBuild = { at: Date.now(), ...r };
+      } catch (err) {
+        // One the person stopped didn't fail: things are as they were.
+        if (!stop.signal.aborted) lastBuild = { at: Date.now(), error: errorText(err) };
+      }
+      build = null;
+      tell();
+      armIdle();
+    })();
+    build = { now, stop, done };
+    tell();
+  }
 
   function startMap(question: string, parent: MapMeta['parent'] = null, inside?: readonly string[], kind: MapKind | null = null): string {
     const q = question.trim();
@@ -454,6 +516,21 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
       res.on('finish', () => void stopSelf('requested'));
       return json(res, 200, { ok: true });
     }
+    // A build runs the project's own code, so it starts only here, from the person's click on the page, and only as one
+    // of the builds the page showed them. Agents get no tool for it.
+    if (parts[0] === 'compiler' && parts.length === 1 && m === 'POST') {
+      const body = await readBody(req);
+      const what = (await findBuilds()).find((b) => b.path === body.path && b.scheme === (body.scheme ?? undefined));
+      if (!what) throw new HttpError(400, 'There is no such Swift package or Xcode scheme here.');
+      startBuild(what);
+      return json(res, 202, { ok: true });
+    }
+    if (parts[0] === 'compiler' && parts.length === 1 && m === 'DELETE') {
+      const running = build;
+      running?.stop.abort();
+      await running?.done;
+      return json(res, 200, { ok: true });
+    }
     if (parts[0] === 'screens' && parts.length === 2 && m === 'GET') {
       const id = (parts[1] ?? '').replace(/\.png$/, '');
       const got = readCapture(root, id);
@@ -487,7 +564,8 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
         if (job || failures.has(mapId)) return json(res, 200, { meta: null, map: null, report: null, job, failure: failures.get(mapId) ?? null, answers: [], agent: page });
         throw new HttpError(404, 'No such map.');
       }
-      return json(res, 200, { ...stored, report: check(stored.map, root), insides: insidesOf(stored), job, failure: null, answers: stored.answers ?? [], fixes: fixStates(stored), agent: page });
+      await findBuilds();
+      return json(res, 200, { ...stored, report: check(stored.map, root), insides: insidesOf(stored), job, failure: null, answers: stored.answers ?? [], fixes: fixStates(stored), agent: page, compiler: compilerFor(stored.map) });
     }
     // Go inside a box or an area: the map of its inside, made now unless it's drawn or being drawn already (then it is
     // that one, whatever was asked). Only what the code finds has enough inside it opens (`openable` in core). The
@@ -665,6 +743,8 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const close = () =>
     (closing ??= (async () => {
       if (idleTimer) clearTimeout(idleTimer);
+      build?.stop.abort();
+      await build?.done;
       const goodbyes = [...clients].map((ws) => new Promise<void>((r) => {
         ws.once('close', () => r());
         ws.close(STOPPED_CLOSE_CODE, 'illuminate stopped');

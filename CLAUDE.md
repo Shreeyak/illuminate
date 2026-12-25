@@ -27,7 +27,9 @@ artifact (link in both).
   else (generator, viewer, explainer) is replaceable behind it.
 - **Read-only unless approved.** Illuminate writes to a target repo only under `.illuminate/`, and edits product code only
   after the user approves a fix previewed on the map. Claude never edits: it proposes, and `applyFix` writes exactly
-  the approved change, refusing if the files changed since. Only one agent edits at a time.
+  the approved change, refusing if the files changed since. Only one agent edits at a time. Building the project (to ask
+  the Swift compiler) runs its own code, so only the person starts it, on the page or with `illume compile`: never an
+  agent, never by itself. The build goes in `~/.cache/illuminate/`.
 - **All model calls go through one `Agent`** (`packages/server/src/agent.ts`): read-only tools, the secret guard,
   structured output. Tests inject a scripted `Agent`; `npm test` never calls a model.
 - **Never read secrets.** `.env*`, keys and similar files are refused by `createRepoReader` and left out of searches.
@@ -51,6 +53,7 @@ npm run build        # viewer bundle (the server serves packages/viewer/dist)
 npm run preview      # whole app with a scripted Claude, on a copy of the care-app fixture
 npm run illume -- "<question>" --repo <dir>   # the real thing (uses Claude)
 npm run illume -- check <map-id> --repo <dir> # re-check a saved map (exit 1 if a claim fails)
+npm run illume -- compile --repo <dir>        # build its Swift code, so the compiler settles calls (runs its build scripts)
 
 npm test -w @illuminate/core -- test/check.test.ts      # one file
 npm test -w @illuminate/server -- -t "<test name>"      # one test by name
@@ -113,9 +116,25 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   makes such a call is confirmed with the proof `name`, and its bubble says so. A proposed call is never `done` by name,
   and on a map of a change such an arrow goes by its lines. What the grammar can't read is blanked before parsing
   (`readable`). A second overload of a name in a file carries its labels (`Oven.init(racks:)`), so the
-  checker pairs overloads by signature when it compares with a commit. There is no language server: the grammar loads
-  with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
+  checker pairs overloads by signature when it compares with a commit. There is no language server (asking the compiler
+  is the person's choice, see The Swift compiler): the grammar loads with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
   (`node --liftoff-only` avoids that; the flag does nothing once Node is running).
+- **The Swift compiler** (`server/src/compiler.ts`, `swift-index-reader.ts`, `facts/src/facts/swift-index.ts`,
+  `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for calls the code alone can't settle. An arrow the
+  checker marks `askCompiler` offers it in its bubble, which shows what would run before a second click runs it
+  (`POST /api/compiler`, only one of the builds `swiftBuilds` lists; one at a time). It builds with `swift build` or
+  `xcodebuild`, unsigned, and reads the index the compiler leaves with a small C program that the toolchain's own clang
+  compiles (source in the package as text, so there is no native dependency). What it says is saved per file with the
+  hash of what was compiled in `~/.cache/illuminate/swift/<hash of the repo's path>/`, outside the repo so results can't
+  arrive in a commit; deleting that folder only means building again. `factsFor` in `check.ts` adds it to the facts
+  while the files on both ends of a call are still as compiled: a call only the compiler shows is confirmed with the
+  proof `compiler`, one it says goes elsewhere is not confirmed and says where, and a call to a protocol stays matched
+  by name, since which type runs isn't known until then. It rules nothing out in a function with `#if`, whose other side
+  wasn't compiled, nor from a build that failed (`partial`): the compiler indexes code with errors in it too, without the
+  calls it couldn't work out. A new overload in a third file can change what a call means without changing either end; that isn't
+  noticed until the next build. On a map of a change, a call only the compiler shows goes by its lines, since only one
+  version was compiled. The page checks its map again when a build ends. Building may write `Package.resolved` in the
+  repo; `keepResolved` puts it back. An Xcode scheme is built without its tests, so test files stay unsettled there.
 - **Make** (`server/src/maker.ts`): `headStart` (a `@illuminate/facts` scan, `hints.ts`) seeds the prompt, including every
   function name by file exactly as the checker knows it (`symbolIndex`) → `Agent` returns JSON against `MAP_SCHEMA` →
   `parseMap` → `check`. Unconfirmed claims get up to two repair rounds on the same session that return only changes
