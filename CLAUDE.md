@@ -108,8 +108,11 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
 - **Swift** (`facts/src/facts/swift.ts`, `swift-link.ts`): files of a module see each other without importing, so calls
   are linked by module (package manifest, XcodeGen, Xcode target folders, else one app) and by the type a method is
   called on. A call that fits several declarations stays unlinked, and so does one whose receiver only the compiler
-  could type (`.init(…)`, most closures' `$0`, overloads told apart by type alone). What the grammar can't read is blanked
-  before parsing (`readable`). A second overload of a name in a file carries its labels (`Oven.init(racks:)`), so the
+  could type (`.init(…)` as an argument, most closures' `$0`, overloads told apart by type alone). What such a call could
+  reach, by its name and arguments, goes in `FileFacts.maybe`, which only the checker reads: an arrow whose cited line
+  makes such a call is confirmed with the proof `name`, and its bubble says so. A proposed call is never `done` by name,
+  and on a map of a change such an arrow goes by its lines. What the grammar can't read is blanked before parsing
+  (`readable`). A second overload of a name in a file carries its labels (`Oven.init(racks:)`), so the
   checker pairs overloads by signature when it compares with a commit. There is no language server: the grammar loads
   with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
   (`node --liftoff-only` avoids that; the flag does nothing once Node is running).

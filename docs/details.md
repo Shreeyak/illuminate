@@ -146,7 +146,8 @@ What happens behind every map:
    routes, which tables are written). Claude explores with Read/Grep/Glob only and returns the map in a fixed format.
 2. **Check every claim.** `check()` re-reads each cited line, verifies calls, requests and imports against code facts,
    and re-runs the search behind every "nothing does X". Claude gets up to two rounds to fix what didn't hold. Anything
-   still unconfirmed is shown with a "?", never hidden. The check proves each part is real code; it doesn't prove the
+   still unconfirmed is shown with a "?", never hidden. In Swift, a call that can't be followed for certain is matched
+   by its name and arguments on the cited line, and selecting its arrow says so. The check proves each part is real code; it doesn't prove the
    map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select
    anything and ask, as a conversation: replies are short and lead with the answer, and the map does the explaining (each reply

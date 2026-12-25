@@ -178,6 +178,24 @@ describe('Swift calls', () => {
     expect(callsIn({ 'a.swift': two })).toEqual(['a.swift#a -> a.swift#P.go']);
   });
 
+  it('keeps what a call it can\'t link could reach, apart from the links', () => {
+    const maybe = (src: string) => (factsOf({ 'a.swift': src }).facts.maybe ?? []).map((m) => `${m.from} -> ${m.to}`.replace(/a\.swift#/g, ''));
+    const clocks = 'struct Clock { func stop(at: Int) {}\n static func make() {} }\nstruct Bell { func stop() {}\n private(set) var stop2 = 1 }\n';
+    // What it is called on isn't known: whatever has the name and takes the arguments.
+    expect(maybe(`${clocks}func a() { lookup("timer").stop(); lookup("timer").stop(at: 1); .make() }`)).toEqual(['a -> Bell.stop', 'a -> Clock.stop', 'a -> Clock.make']);
+    // Overloads told apart by type alone: all of them, for an initialiser beside the type it is sure of.
+    expect(maybe('func run(_ n: Int) {}\nfunc run(_ s: String) {}\nfunc a() { run(x) }')).toEqual(['a -> run', 'a -> run(_:)']);
+    const inits = 'struct Loaf { init(_ n: Int) {}\n init(_ s: String) {} }\nfunc a() { Loaf(x) }';
+    expect(callsIn({ 'a.swift': inits })).toEqual(['a.swift#a -> a.swift#Loaf']);
+    expect(maybe(inits)).toEqual(['a -> Loaf.init', 'a -> Loaf.init(_:)']);
+    // Two types conform, so either may run.
+    expect(maybe('protocol P { func go() }\nstruct A: P { func go() {} }\nstruct B: P { func go() {} }\nfunc a(p: any P) { p.go() }')).toEqual(['a -> A.go', 'a -> B.go']);
+    // An SDK type may conform to an SDK protocol this repo extends.
+    expect(maybe('extension View { func boxed() {} }\nstruct Tray { func boxed() {} }\nfunc a() { Text("rye").boxed() }')).toEqual(['a -> View.boxed']);
+    // Known to go elsewhere, or could be anything: nothing.
+    for (const call of ['Timer().stop()', 'let stop = { }\n stop()', '_ = put(.init())', 'lookup("x").stop(after: 1)', 'Clock().stop()']) expect(maybe(`${clocks}func a() { ${call} }`)).toEqual([]);
+  });
+
   it('matches defaults, variadics, trailing closures and generics', () => {
     const src = `
 struct S<Item> {
@@ -196,7 +214,23 @@ func made() { S<Int>().a(1); let s: S = .init(); s.a(1) }
     expect([count('use', 'S.a'), count('use', 'S.b'), count('use', 'S.c')]).toEqual([3, 1, 1]);
     expect(count('S.d', 'P.go')).toBe(1);
     expect(calls.some((c) => c.from === 'a.swift#S.e')).toBe(false);
-    expect([count('made', 'S'), count('made', 'S.a')]).toEqual([1, 2]);
+    expect([count('made', 'S'), count('made', 'S.a')]).toEqual([2, 2]);
+  });
+
+  it('links `.init(…)` where the type it makes is written out, and nowhere else', () => {
+    const src = (body: string) => ({ 'a.swift': `struct Tray { init(size: Int) {}\n static func make() -> Self { .init(size: 1) }\n}\nstruct Rack { init(size: Int) {} }\n${body}\n` });
+    const makes = (body: string) => callsIn(src(body)).filter((c) => !c.startsWith('a.swift#Tray')).map((c) => c.replace(/a\.swift#/g, ''));
+    expect(callsIn(src(''))).toEqual(['a.swift#Tray.make -> a.swift#Tray', 'a.swift#Tray.make -> a.swift#Tray.init']);
+    for (const body of ['let a: Tray = .init(size: 1)', 'var a: Tray { .init(size: 1) }', 'var a: Tray { get { return .init(size: 1) } }', 'func a(t: Tray? = .init(size: 1)) {}', 'func a() { let t: Tray = .init(size: 1) }', 'func a() -> Tray { if x { return .init(size: 1) }\n return y }']) {
+      expect(makes(body)).toEqual(['a -> Tray', 'a -> Tray.init']);
+    }
+    // A closure's `return` isn't the function's, and what a method returns isn't what it is called on.
+    for (const body of ['func a() -> Tray { run { return .init(size: 1) }\n return y }', 'func a() -> Tray { .init(size: 1).flipped() }', 'func a() { put(.init(size: 1)) }']) expect(makes(body)).toEqual([]);
+  });
+
+  it('reads a call with a closure after it as one call wherever it is', () => {
+    const src = 'struct Loaf {}\nfunc load(_ n: Int, then: (Loaf) -> Void) -> Loaf { }\nfunc a() { let loaf = load(1) { l in rest() } }\nfunc b() { load(1) { l in rest() } }\nfunc rest() {}\n';
+    expect(callsIn({ 'a.swift': src })).toEqual(['a', 'b'].flatMap((f) => [`a.swift#${f} -> a.swift#load`, `a.swift#${f} -> a.swift#rest`]));
   });
 
   it('links a type\'s own members when another platform has the type in a file of its own', () => {

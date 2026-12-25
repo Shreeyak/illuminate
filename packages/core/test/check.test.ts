@@ -64,7 +64,7 @@ describe('claims the code does not back', () => {
     const r = check(map, APP).edges.eu12!;
     expect(r.status).toBe('unconfirmed');
     expect(r.evidence[0]!.ok).toBe(true);
-    expect(r.reasons).toEqual(['the code has no call from src/automations/evaluate.ts#evaluateRules to src/email/send.ts#sendEmail']);
+    expect(r.reasons).toEqual(['found no call from src/automations/evaluate.ts#evaluateRules to src/email/send.ts#sendEmail']);
   });
 
   it('a request that matches no route fails', () => {
