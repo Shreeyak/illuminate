@@ -123,9 +123,28 @@ function ownFacts(path: string, file: Read, facts: FileFacts, main: { symbol: { 
   }
 }
 
-function cFacts(path: string, source: string, ctx: LangContext, facts: FileFacts, parser: Parser): boolean {
+/** What each of the two linkers knows of the repo, and the other linker, for calls between Swift and Objective-C or C. */
+function sourcesOf(ctx: LangContext) {
+  let [swift, c]: (boolean | undefined)[] = [];
+  return {
+    files: () => ctx.files?.() ?? [], read: (p: string) => ctx.read?.(p) ?? null, preload: (p: readonly string[]) => ctx.preload?.(p),
+    swift: () => ((swift ??= !!ctx.files?.().some((f) => f.endsWith('.swift'))) ? swiftProject(ctx) : null),
+    c: () => ((c ??= !!ctx.files?.().some(isCFamily)) ? cProject(ctx) : null),
+  };
+}
+function cProject(ctx: LangContext): CProject {
   let project = cProjects.get(ctx);
-  if (!project) cProjects.set(ctx, (project = new CProject(ctx, parser)));
+  if (!project) cProjects.set(ctx, (project = new CProject(sourcesOf(ctx), parsers!.c!)));
+  return project;
+}
+function swiftProject(ctx: LangContext): SwiftProject {
+  let project = swiftProjects.get(ctx);
+  if (!project) swiftProjects.set(ctx, (project = new SwiftProject(sourcesOf(ctx), parsers!.swift!)));
+  return project;
+}
+
+function cFacts(path: string, source: string, ctx: LangContext, facts: FileFacts): boolean {
+  const project = cProject(ctx);
   const file = project.load(path, source)!;
   ownFacts(path, file, facts, file.main && { symbol: file.main });
   project.link(path, file, facts);
@@ -135,9 +154,7 @@ function cFacts(path: string, source: string, ctx: LangContext, facts: FileFacts
 function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileFacts, parser: Parser): boolean {
   const file = readSwift(source, parser, facts.hash);
   ownFacts(path, file, facts, file.main || (file.topLevelCode && basename(path) === 'main.swift') ? { symbol: file.main } : null);
-  let project = swiftProjects.get(ctx);
-  if (!project) swiftProjects.set(ctx, (project = new SwiftProject(ctx, parser)));
-  project.link(path, file, facts);
+  swiftProject(ctx).link(path, file, facts);
   return file.parsed;
 }
 
@@ -148,7 +165,7 @@ export function extractTreeSitter(path: string, source: string, ctx: LangContext
   const parser = lang ? parsers?.[lang] : undefined;
   if (!lang || !parser) return { facts, parsed: false };
   if (lang === 'swift') return { parsed: swiftFacts(path, source, ctx, facts, parser), facts };
-  if (lang === 'c') return { parsed: cFacts(path, source, ctx, facts, parser), facts };
+  if (lang === 'c') return { parsed: cFacts(path, source, ctx, facts), facts };
   const tree = parser.parse(source);
   if (!tree) return { facts, parsed: false };
   try {

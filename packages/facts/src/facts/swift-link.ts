@@ -9,6 +9,8 @@ import { parse as parseYaml } from 'yaml';
 import { matchesAny } from '../glob';
 import { dirname, normalizePath } from '../imports';
 import { givesItem, readManifest, readSwift, type Args, type Expr, type Local, type Member, type Param, type Scope, type Site, type SwiftFile, type TypeDecl, type TypeRef } from './swift';
+import type { CProject } from './c-family-link';
+import { isSelector, swiftNames, type Selector } from './swift-objc';
 
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 export type SwiftSources = {
@@ -16,6 +18,8 @@ export type SwiftSources = {
   read?: (path: string) => string | null;
   /** Read many files at once, when that is cheaper than one by one (from a commit). */
   preload?: (paths: readonly string[]) => void;
+  /** The repo's C and Objective-C, when it has any. */
+  c?: () => CProject | null;
 };
 
 type Module = { id: string; name: string; files: string[]; test: boolean };
@@ -559,6 +563,8 @@ export class SwiftProject {
         const self = site.expr.of.k === 'self';
         const list = on ? this.members(on.id, site.expr.name, file, (m) => m.what === 'prop' && (self || m.isStatic === on.meta)) : [];
         if (list.length === 1) found = { entry: list[0]!, on: on!.id };
+        const types = on && !list.length && this.sources.c?.() ? this.outside(on.id, file) : [];
+        if (types.length) return this.sources.c!()!.gettersFor(site.expr.name, types, self ? null : on!.meta).map((to) => ({ to, confidence: 'maybe' as const }));
       }
       return found?.entry.m.computed ? [{ to: idOf(found.entry), confidence: 'syntactic' }] : [];
     }
@@ -575,6 +581,7 @@ export class SwiftProject {
     if (!hit?.found) {
       const inits = hit?.constructs && this.fitting(this.members(hit.constructs, 'init', file, (m) => m.what === 'init'), args);
       out.push(...maybe(inits || this.maybes(fn, args, at, site.at)));
+      if (!out.some((o) => o.confidence === 'maybe')) out.push(...this.inC(fn, args, hit?.constructs ?? null, at, site.at).map((to) => ({ to, confidence: 'maybe' as const })));
     } else {
       const { entry } = hit.found;
       out.push({ to: idOf(entry), confidence: 'syntactic' });
@@ -591,6 +598,88 @@ export class SwiftProject {
   private membersFrom(id: string, name: string): Entry[] {
     const home = this.typeAt(id);
     return home ? this.members(id, name, home.entry.file, (m) => m.what === 'func' && m.hasBody) : [];
+  }
+
+  // -------------------------------------------------------------- to and from C and Objective-C
+
+  /** The types from outside this repo's Swift that a type is, or inherits from. */
+  private outside(id: string, file: string): string[] {
+    const seen = new Set([id]);
+    for (const t of seen) if (!t.startsWith('|') && seen.size < 60) for (const s of this.superIds(t, file)) seen.add(s);
+    return [...seen].filter((t) => t.startsWith('|')).map((t) => t.slice(1));
+  }
+
+  /** What a call that reaches nothing in Swift could reach in C or Objective-C. */
+  private inC(fn: Expr, args: Args, makes: string | null, at: Place, pos: number): string[] {
+    const c = this.sources.c?.();
+    if (!c) return [];
+    const makers = makes ? c.makersFor(this.outside(makes, at.file), args) : [];
+    if (makers.length || (makes && !makes.startsWith('|'))) return makers;
+    if (fn.k === 'id') { // a C function's name can start like a type's
+      if (this.local(at.scope, fn.name, pos)) return [];
+      const own = this.owners(at).flatMap((id) => this.outside(id, at.file));
+      const inherited = own.length ? c.methodsFor(fn.name, args, own, null) : [];
+      if (inherited.length) return inherited;
+      return args.labels.every((l) => l === null) ? c.functionsFor(fn.name, args.labels.length + args.trailing.length) : [];
+    }
+    if (fn.k !== 'member' || !fn.of) return [];
+    const on = this.value(fn.of, at, pos);
+    if (!on) return c.methodsFor(fn.name, args, null, null);
+    const types = this.outside(on.id, at.file);
+    if (!types.length) return [];
+    if (fn.name === 'init') return c.makersFor(types, args);
+    return c.methodsFor(fn.name, args, types, fn.of.k === 'self' || fn.of.k === 'super' ? null : on.meta);
+  }
+
+  private declaring: Map<string, Set<Module>> | null = null;
+  /** The modules whose text declares a function (`func bake`) or a type (`class Oven`) of that name, read. */
+  private loadDeclaring(what: string) {
+    if (!this.declaring) {
+      this.declaring = new Map();
+      this.sources.preload?.(this.all().flatMap((m) => m.files));
+      for (const module of this.all()) for (const f of module.files) {
+        for (const m of (this.read(f) ?? '').matchAll(/\bfunc\s+`?\w+|\binit\b|\b(?:class|protocol|extension)\s+\w+/g)) {
+          const key = m[0].replace(/^(?:protocol|extension)\b/, 'class').replace(/\s+`?/, ' ');
+          const list = this.declaring.get(key);
+          if (list) list.add(module); else this.declaring.set(key, new Set([module]));
+        }
+      }
+    }
+    return [...(this.declaring.get(what) ?? [])].map((m) => this.load(m));
+  }
+  /** A type's name, and those of all it says it is, by name alone. */
+  private kin(name: string): Set<string> {
+    const out = new Set([name]);
+    for (const n of out) {
+      if (out.size > 60) break;
+      for (const l of this.loadDeclaring(`class ${n}`)) for (const f of l.files.values()) for (const t of f.types) if (t.path.split('.').at(-1) === n) for (const s of t.supers) out.add(s.path.at(-1)!);
+    }
+    return out;
+  }
+  private methodsNamed(selector: Selector, meta: boolean | null): Entry[] {
+    const names = swiftNames(selector.name);
+    const all = names.flatMap((n) => this.loadDeclaring(n === 'init' ? 'init' : `func ${n}`).flatMap((l) => l.named.get(n) ?? []));
+    return [...new Set(all)].filter(({ m }) => m.hasBody && m.params && (meta === null || m.what === 'init' || m.isStatic === meta)
+      && isSelector(selector, m.name, { labels: m.params.map((p) => p.label), trailing: [] }));
+  }
+  private readonly ownerName = (e: Entry) => e.m.owner!.split('.').at(-1)!;
+  private readonly idsOf = (list: readonly Entry[]) => [...new Set(list.map((e) => `${e.file}#${e.m.symbol.name}`))];
+
+  /** What runs in Swift when a method of an Objective-C class or protocol is called on one of its subclasses or followers. */
+  overriding(selector: Selector, owner: string, meta: boolean): string[] {
+    return this.idsOf(this.methodsNamed(selector, meta).filter((e) => this.ownerName(e) !== owner && this.kin(this.ownerName(e)).has(owner)));
+  }
+
+  /** What an Objective-C message could reach, on that class, or on whatever Objective-C can see when that can't be told. */
+  answering(selector: string, on: { name: string; meta: boolean } | null): string[] {
+    const fit = this.methodsNamed({ name: selector, types: [] }, on ? on.meta : null).filter((e) => e.m.access !== 'private');
+    if (on) { const kin = fit.length ? this.kin(on.name) : null; return this.idsOf(fit.filter((e) => kin!.has(this.ownerName(e)))); }
+    const marked = (e: Entry) => /@(?:objc|IBAction)\b/.test((this.read(e.file) ?? '').slice(e.m.symbol.start, e.m.symbol.end).split('{')[0]!);
+    return this.idsOf(fit.filter((e) => marked(e) || [...this.kin(this.ownerName(e))].some((n) => /^(?:NS|UI)[A-Z][a-z]/.test(n))));
+  }
+
+  classNamed(name: string): string[] {
+    return [...new Set(this.loadDeclaring(`class ${name}`).flatMap((l) => (l.types.get(name) ?? []).filter((t) => t.decl.kind === 'type').map((t) => `${t.file}#${t.decl.symbol.name}`)))];
   }
 
   /** Fills in what a file imports and calls. */

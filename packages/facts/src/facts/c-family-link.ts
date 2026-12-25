@@ -7,6 +7,9 @@
 import type { CallConfidence, FileFacts } from '../contracts/facts';
 import { dirname, normalizePath } from '../imports';
 import { isCFamily, isHeader, readC, type CAlias, type CClass, type CExpr, type CFile, type CFunction, type CScope, type CSite, type CType } from './c-family';
+import type { Args } from './swift';
+import type { SwiftProject } from './swift-link';
+import { asInit, isSelector, startsWithWords, type Selector } from './swift-objc';
 
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 export type CSources = {
@@ -14,6 +17,8 @@ export type CSources = {
   read?: (path: string) => string | null;
   /** Read many files at once, when that is cheaper than one by one (from a commit). */
   preload?: (paths: readonly string[]) => void;
+  /** The repo's Swift, when it has any. */
+  swift?: () => SwiftProject | null;
 };
 
 type Fn = { file: string; f: CFunction };
@@ -36,6 +41,11 @@ const ITEM_OF = new Set(['front', 'back', 'at', 'top', 'value', 'firstObject', '
 const ANY = new Set(['id', 'instancetype', 'auto']);
 const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
 const lastOf = (key: string) => key.slice(key.lastIndexOf('::') + 2);
+/** A method with its parameters' types, which are the first names its scope has. */
+const selectorOf = (f: CFunction): Selector => ({
+  name: f.name,
+  types: [...f.scope.locals.values()].slice(0, f.max).map(([l]) => (l!.type?.path[0] === 'id' && l!.type.args[0]?.path[0]) || (l!.type?.path.at(-1) ?? null)), // `id<Baker>` is a `Baker`
+});
 
 /** How many folders two paths share from the top. */
 const shared = (a: string, b: string) => { const [x, y] = [a.split('/'), b.split('/')]; let n = 0; while (n < x.length - 1 && x[n] === y[n]) n++; return n; };
@@ -557,7 +567,92 @@ export class CProject {
     const { sure, maybe } = this.callees(expr, at, site.at);
     put(sure, true);
     put(maybe, false);
+    if (expr.k === 'message') out.push(...this.inSwift(expr, sure, at, site.at).map((to) => ({ to, confidence: 'maybe' as const })));
     return out;
+  }
+
+  // -------------------------------------------------------------- to and from Swift
+
+  /** The class a message goes to, as Swift would name it: null when that can't be told. */
+  private receiver(e: CExpr, at: Place, pos: number): { name: string; meta: boolean } | null {
+    const v = this.value(e, at, pos);
+    const name = v && (v.key ?? v.type.path.at(-1)!);
+    if (name) return name.startsWith('@') ? null : { name, meta: v.meta };
+    if (e.k === 'name') return /^[A-Z]/.test(e.path[0]!) && !this.local(at.scope, e.path[0]!, pos) ? { name: e.path[0]!, meta: true } : null;
+    if (e.k !== 'message' || !/^(?:alloc|new|init|self|class)/.test(e.selector)) return null;
+    const on = this.receiver(e.to, at, pos);
+    return on && { name: on.name, meta: e.selector === 'class' || (e.selector === 'self' && on.meta) };
+  }
+
+  /** What a message could reach in Swift: a class written there, or a subclass or delegate of what is written here. */
+  private inSwift(e: CExpr & { k: 'message' }, sure: readonly Fn[], at: Place, pos: number): string[] {
+    const swift = this.sources.swift?.();
+    if (!swift) return [];
+    if (sure.length) return sure.flatMap(({ f }) => (f.owner ? swift.overriding(selectorOf(f), f.owner.replace(/^@/, ''), f.onClass) : []));
+    const on = this.receiver(e.to, at, pos);
+    if (on?.meta && /^(?:alloc|new)$/.test(e.selector)) return swift.classNamed(on.name);
+    if (!on && e.to.k === 'super') return [];
+    return swift.answering(e.selector, on);
+  }
+
+  private firstWords: Map<string, string[]> | null = null;
+  /** Methods in headers whose selector starts with these words. */
+  private starting(name: string): Fn[] {
+    const first = (s: string) => /^[^A-Z]*[A-Z]?/.exec(s)![0].replace(/(?<=.)[A-Z]$/, '');
+    if (!this.firstWords) {
+      this.firstWords = new Map();
+      for (const f of this.files()) {
+        if (!isHeader(f)) continue;
+        for (const w of new Set([...(this.read(f) ?? '').matchAll(/^[ \t]*[-+][ \t]*\([^;{]*?\)[ \t]*([A-Za-z_]\w*)/gm)].map((m) => first(m[1]!)))) add(this.firstWords, w, f);
+      }
+    }
+    return (this.firstWords.get(first(name)) ?? []).flatMap((file) => (this.load(file)?.functions ?? []).flatMap((f) => (f.owner && startsWithWords(f.name.replace(/:.*$/, ''), name) ? [{ file, f }] : [])));
+  }
+  private ids(list: readonly Fn[]): string[] {
+    return [...new Set(list.flatMap((e) => { const bodies = this.bodies(e); return (bodies.length ? bodies : [e]).map((b) => `${b.file}#${b.f.symbol.name}`); }))];
+  }
+
+  /**
+   * Methods a Swift call could reach. `on`: the classes and protocols its receiver is one of, null when that can't be
+   * told. `meta`: whether it is made on the class itself, null when it could be either.
+   */
+  methodsFor(name: string, args: Args, on: readonly string[] | null, meta: boolean | null): string[] {
+    const fit = this.starting(name).filter((x) => (meta === null || x.f.onClass === meta) && isSelector(selectorOf(x.f), name, args));
+    if (!fit.length || !on) return this.ids(fit);
+    for (const n of on) for (const f of this.declaring(n)) this.load(f);
+    const own = new Set(on.flatMap((n) => [n, `@${n}`]).filter((k) => this.classes.has(k)).flatMap((k) => this.chain(k, '')));
+    const mine = fit.filter((x) => own.has(x.f.owner!));
+    // On an SDK's class, or one that inherits from it: a category here could be on any of those.
+    return this.ids(mine.length ? mine : fit.filter((x) => !x.f.owner!.startsWith('@') && (this.classes.get(x.f.owner!) ?? []).every((c) => !c.c.symbol)));
+  }
+
+  /** What making one of these classes in Swift, `Till(float: 3)`, could reach: the class, and what makes it. */
+  makersFor(on: readonly string[], args: Args): string[] {
+    const name = on.find((n) => { for (const f of this.declaring(n)) this.load(f); return this.classes.get(n)?.some((c) => c.c.symbol && c.c.kind === 'class' && this.loaded.get(c.file)?.objc); });
+    if (!name) return [];
+    const chain = new Set(this.chain(name, ''));
+    const makers = [...new Set([...chain].flatMap((k) => this.declaring(k)))].filter(isHeader).flatMap((file) => (this.load(file)?.functions ?? []).flatMap((f) => {
+      if (!f.owner || !chain.has(f.owner)) return [];
+      const as = asInit(f.name, f.owner, f.onClass);
+      return isSelector({ ...selectorOf(f), name: as }, 'init', args) ? [{ file, f }] : [];
+    }));
+    const all = (this.classes.get(name) ?? []).filter((c) => c.c.symbol && c.c.kind === 'class');
+    const cls = all.find((c) => !isHeader(c.file)) ?? all[0]!;
+    return [`${cls.file}#${cls.c.symbol!.name}`, ...this.ids(makers)];
+  }
+
+  /** The method that runs when Swift reads a property (`Till.shared`) of one of these classes, when it is written out. */
+  gettersFor(name: string, on: readonly string[], meta: boolean | null): string[] {
+    for (const n of on) for (const f of this.declaring(n)) this.load(f);
+    for (const f of this.mentioning(name)) this.load(f);
+    const chain = new Set(on.filter((n) => this.classes.get(n)).flatMap((n) => this.chain(n, '')));
+    const read = [...chain].flatMap((k) => this.classes.get(k) ?? []).find((c) => c.c.accessors.has(name))?.c.accessors.get(name)?.read;
+    return read ? this.ids([...chain].flatMap((k) => this.functions.get(`${k}::${read}`) ?? []).filter((x) => x.f.hasBody && (meta === null || x.f.onClass === meta))) : [];
+  }
+
+  /** C functions a Swift call could reach: those a header declares. */
+  functionsFor(name: string, args: number): string[] {
+    return this.ids(this.everywhere(name).filter((x) => !x.f.owner && x.f.key === name && isHeader(x.file) && this.takes(x.f, args)));
   }
 
   /** Fills in what a file includes and calls, and which body each of its declarations stands for. */

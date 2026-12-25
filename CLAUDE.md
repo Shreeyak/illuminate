@@ -28,7 +28,7 @@ artifact (link in both).
 - **Read-only unless approved.** Illuminate writes to a target repo only under `.illuminate/`, and edits product code only
   after the user approves a fix previewed on the map. Claude never edits: it proposes, and `applyFix` writes exactly
   the approved change, refusing if the files changed since. Only one agent edits at a time. Building the project (to ask
-  the Swift compiler) runs its own code, so only the person starts it, on the page or with `illume compile`: never an
+  the compiler) runs its own code, so only the person starts it, on the page or with `illume compile`: never an
   agent, never by itself. The build goes in `~/.cache/illuminate/`.
 - **All model calls go through one `Agent`** (`packages/server/src/agent.ts`): read-only tools, the secret guard,
   structured output. Tests inject a scripted `Agent`; `npm test` never calls a model.
@@ -128,6 +128,14 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   they are written. Compared with clang's index on open-source projects: of the calls written in leveldb 96% are linked,
   4% are a `maybe` and none are missing, and 99.6% of the links agree; AFNetworking and SDWebImage are within a few
   points of that; in template-heavy spdlog 63% are linked and 9% missing.
+- **Between Swift and Objective-C or C** (`facts/src/facts/swift-objc.ts`; `inC` in `swift-link.ts`, `inSwift` in
+  `c-family-link.ts`): the compiler renames what one side calls on the other (`sellLoaf:` is `sell(_:)`, `bake(loaf:)` is
+  `bakeWithLoaf:`). `isSelector` says whether a call and a selector can be the same by those rules, so such a call is
+  always a `maybe`, never a link, looked for only where the caller's own language has nothing (or, for a delegate or
+  subclass, beside what it has). It covers calls, making an object, C functions in headers, and Swift reading a property
+  whose getter is written out. Not followed: names given by hand (`NS_SWIFT_NAME`, `@objc(…)`), setting a property, and
+  Swift calling C++. In the two mixed open-source projects it was measured on, it finds 59 of the 93 calls the compiler
+  shows between the languages; the rest are left to the compiler.
 - **The compiler** (`server/src/compiler.ts`, `compile-commands.ts`, `compiler-index-reader.ts`,
   `facts/src/facts/compiler-index.ts`, `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for Swift, C, C++
   and Objective-C calls the code alone can't settle. An arrow the checker marks `askCompiler` offers it in its bubble,

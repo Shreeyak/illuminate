@@ -3,7 +3,7 @@
 // No model calls. Every language but TS/JS needs `initTreeSitter()` to have been awaited once.
 import {
   DEFAULT_IGNORE,
-  calledAs,
+  calledAs, namesAcross,
   carryResolver,
   createFactsIndex,
   fileExistsIn,
@@ -434,12 +434,14 @@ function mayCall(facts: Facts, from: string, to: string): boolean {
 
 /** Whether a line cited in the caller's code has a word that a call to that function is written with. */
 function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
-  const names = calledAs(to);
   const files = facts.partsOf(from).map(fileOf);
+  const isSwift = (file: string) => file.endsWith('.swift');
+  const names = calledAs(to);
+  const across = files.some(isSwift) !== isSwift(fileOf(to)); // each language writes the other's names its own way
   return evidence.some((x) => {
     if (!files.includes(x.file) || x.foundAt === null) return false;
     const words = repo.text(x.file)?.split('\n')[x.foundAt - 1]?.split(/[^\p{L}\p{N}_]+/u) ?? [];
-    return names.some((n) => words.includes(n));
+    return names.some((n) => words.includes(n)) || (across && words.some((w) => namesAcross(w, to)));
   });
 }
 

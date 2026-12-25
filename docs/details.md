@@ -154,9 +154,10 @@ What happens behind every map:
 2. **Check every claim.** `check()` re-reads each cited line, verifies calls, requests and imports against code facts,
    and re-runs the search behind every "nothing does X". Claude gets up to two rounds to fix what didn't hold. Anything
    still unconfirmed is shown with a "?", never hidden. In Swift, C, C++ and Objective-C, a call that can't be followed for
-   certain is matched by its name and arguments on the cited line, and selecting its arrow says so. You can then have
-   the compiler settle it: illuminate shows what it would build, builds only if you say so, and checks the map again with what the
-   compiler found, for as long as those files stay as they were compiled. The check proves each part is real code; it
+   certain is matched by its name and arguments on the cited line, and selecting its arrow says so; every call between
+   Swift and Objective-C or C is one of these. You can then have the compiler settle it: illuminate shows what it would
+   build, builds only if you say so, and checks the map again with what the compiler found, for as long as those files
+   stay as they were compiled. The check proves each part is real code; it
    doesn't prove the map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select
    anything and ask, as a conversation: replies are short and lead with the answer, and the map does the explaining (each reply

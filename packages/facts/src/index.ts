@@ -7,6 +7,7 @@ export { diffSymbols } from './facts/diff';
 export { extract, extractFacts, settleCalls, type ExtractContext, type PackageEntry, type Resolve } from './facts/extract';
 export { hashText, squash } from './facts/hash';
 export { normalizeRoutePath, routeId } from './facts/routes';
+export { namesAcross } from './facts/swift-objc';
 export { calledAs, compiledCalls, parseCompilerIndex, type CompiledCalls, type CompiledFile, type CompilerIndex } from './facts/compiler-index';
 export { findReads, parseSqlTables } from './facts/tables';
 export { diskLangContext, extractTreeSitter, initTreeSitter, isCompiled, treeSitterLang, treeSitterReady } from './facts/treesitter';

@@ -104,6 +104,38 @@ describe('a map of C, C++ and Objective-C code', () => {
   });
 });
 
+describe('an arrow between Swift and Objective-C', () => {
+  it('is matched by name, however each language writes it, and offers the compiler', () => {
+    const dir = bakery();
+    const [COUNTER, BELL] = ['ios/Counter.swift', 'ios/Bell.m'];
+    writeFileSync(join(dir, COUNTER), `import UIKit
+@objc class Counter: NSObject {
+  @objc func greet(guest: String) {}
+  func open(shop: Shop) {
+    let till = Till()
+    shop.sell("rye", grams: 500)
+    till.ring(3)
+    print("open")
+  }
+}
+`);
+    writeFileSync(join(dir, BELL), '#import "Bakery-Swift.h"\n@implementation Bell\n- (void)toll:(Counter *)counter {\n    [counter greetWithGuest:@"Bo"];\n}\n@end\n');
+    const nodes = [
+      box(dir, 'open', `${COUNTER}#Counter.open`, 'func open('), box(dir, 'greet', `${COUNTER}#Counter.greet`, 'func greet('), box(dir, 'toll', `${BELL}#Bell.toll:`, '- (void)toll:'),
+      box(dir, 'sell', `${SHOP}#Shop.sell:grams:`, '- (void)sell:'), box(dir, 'ring', `${TILL_H}#Till.ring:`, '- (void)ring:'), box(dir, 'close', `${TILL}#Till.close:`, '- (BOOL)close:'),
+    ];
+    const edges = [
+      arrow(dir, 'open', 'sell', COUNTER, 'shop.sell("rye"'), arrow(dir, 'open', 'ring', COUNTER, 'till.ring(3)'), arrow(dir, 'toll', 'greet', BELL, '[counter greetWithGuest:'),
+      arrow(dir, 'open', 'close', COUNTER, 'till.ring(3)'),
+    ];
+    const map = mapOf(nodes, { edges });
+    expect(proofs(map, dir)).toEqual({ 'open-sell': 'name', 'open-ring': 'name', 'toll-greet': 'name', 'open-close': [`found no call from ${COUNTER}#Counter.open to ${TILL}#Till.close:`] });
+    expect(Object.values(check(map, dir).edges).map((c) => !!c.askCompiler)).toEqual([true, true, true, true]);
+    const wrongLine = mapOf(nodes, { edges: [arrow(dir, 'open', 'ring', COUNTER, 'print("open")')] });
+    expect(proofs(wrongLine, dir)['open-ring']).toEqual([expect.stringContaining('the cited lines don\'t show the call')]);
+  });
+});
+
 describe('a map of a change to C++ and Objective-C', () => {
   it('marks a box that names the header when the code it declares changed, and nothing else', () => {
     const dir = bakery();
