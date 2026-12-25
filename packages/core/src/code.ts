@@ -145,7 +145,7 @@ export function codeOf(map: CodeMap, root: string, id: string, when: CodeView['w
   const side = when === 'before' ? base : now;
   if (!side) return null;
   const { found, missing } = locate(side, item.evidence);
-  return { when, blocks: blocksFor(side, found, 'symbol' in item ? item.symbol : undefined), missing };
+  return { when, blocks: blocksFor(side, found, 'symbol' in item && item.symbol ? side.facts.bodyOf(item.symbol) : undefined), missing };
 }
 
 /** The notes that hold against the code as it is, each on the line where its text was found, and why the others don't. */

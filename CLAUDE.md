@@ -78,8 +78,8 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   plain-JavaScript dependencies bundled in too (their licences in `THIRD_PARTY_LICENSES`), plus the built viewer
   without source maps. Claude Code stops a plugin's server that hasn't started within 30 s, and stopping `npx`
   mid-install leaves a half-written copy it then reuses, so the first download is kept small (~3 MB): only the oxc
-  parsers stay dependencies (pinned; npm picks their per-platform native build), the Python, Go and Swift grammars are
-  copied in as just the five tree-sitter files used (`dist/tree-sitter`, the runtime as `.cjs`; `initTreeSitter` looks
+  parsers stay dependencies (pinned; npm picks their per-platform native build), the Python, Go, C++ and Swift grammars are
+  copied in as just the six tree-sitter files used (`dist/tree-sitter`, the runtime as `.cjs`; `initTreeSitter` looks
   there first; Swift's is kept in `packages/facts/grammars`), and the Agent SDK is an optional peer (a ~250 MB Claude
   Code binary only the standalone CLI uses; `sdkAgent` loads it on first use). Bump `release/package.json`, then each
   plugin the release is for, on its own: Claude Code's is `plugin/.claude-plugin/plugin.json` (its version and its inline `npx` args), plus
@@ -94,7 +94,7 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   `test/updates.test.ts` checks each plugin pins its own version.
 - `@illuminate/facts` was carried over from the hackathon harness (`../Speedhacks-project/packages/core`) with its tests.
   The harness is a separate project; don't import from it or edit it from here.
-- Test fixtures: `packages/facts/test/{alias-repo,fixture-py,fixture-go,fixture-swift}` and `packages/core/test/fixtures/care-app`
+- Test fixtures: `packages/facts/test/{alias-repo,fixture-py,fixture-go,fixture-swift,fixture-c}` and `packages/core/test/fixtures/care-app`
   (planted missing listener). Its `.env` holds a fake key for the secret-refusal tests.
 
 ## How the pieces fit
@@ -114,6 +114,20 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   checker pairs overloads by signature when it compares with a commit. There is no language server (asking the compiler
   is the person's choice, see The Swift compiler): the grammar loads with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
   (`node --liftoff-only` avoids that; the flag does nothing once Node is running).
+- **C, C++ and Objective-C** (`facts/src/facts/c-family.ts`, `objc.ts`, `c-family-link.ts`): one grammar (C++) reads them
+  all. Neither tree-sitter's C++ nor its Objective-C grammar reads a `.mm` file, so `readObjc` first swaps what is only
+  Objective-C for C++ of the same length (`[till ring:3]` for a call), and offsets stay. Nothing runs the preprocessor:
+  macros that would be misread are blanked (`plainDeclarations`), and when a file still has errors, `readable` also
+  blanks attributes and reads the first side of each `#if`. A file sees what it includes, however many steps away, and a
+  header also what the files that include it had included. Names leave namespaces out (`Oven.Bake`), an Objective-C
+  method is its selector (`Till.ring:times:`), and a second overload carries its types (`Oven.Heat(string)`). Calls are
+  linked by the written type of what they are made on. Overloads are told apart by how many arguments they take and no
+  further, and templates aren't worked out: what such a call could reach goes in `maybe`, as in Swift. A declaration in a
+  header carries the symbol that is its code (`SymbolFact.body`); calls lead to the code, and the checker reads the two
+  as one (`bodyOf`, `partsOf` in `check.ts`), so a box may name either, and a class in a header has its methods wherever
+  they are written. Compared with clang's index on open-source projects: of the calls written in leveldb 96% are linked,
+  4% are a `maybe` and none are missing, and 99.6% of the links agree; AFNetworking and SDWebImage are within a few
+  points of that; in template-heavy spdlog 63% are linked and 9% missing.
 - **The Swift compiler** (`server/src/compiler.ts`, `swift-index-reader.ts`, `facts/src/facts/swift-index.ts`,
   `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for calls the code alone can't settle. An arrow the
   checker marks `askCompiler` offers it in its bubble, which shows what would run before a second click runs it

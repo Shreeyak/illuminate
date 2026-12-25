@@ -151,9 +151,9 @@ What happens behind every map:
    routes, which tables are written). Claude explores with Read/Grep/Glob only and returns the map in a fixed format.
 2. **Check every claim.** `check()` re-reads each cited line, verifies calls, requests and imports against code facts,
    and re-runs the search behind every "nothing does X". Claude gets up to two rounds to fix what didn't hold. Anything
-   still unconfirmed is shown with a "?", never hidden. In Swift, a call that can't be followed for certain is matched
-   by its name and arguments on the cited line, and selecting its arrow says so. You can then have the Swift compiler
-   settle it: illuminate shows what it would build, builds only if you say so, and checks the map again with what the
+   still unconfirmed is shown with a "?", never hidden. In Swift, C, C++ and Objective-C, a call that can't be followed for
+   certain is matched by its name and arguments on the cited line, and selecting its arrow says so. In Swift you can
+   then have the compiler settle it: illuminate shows what it would build, builds only if you say so, and checks the map again with what the
    compiler found, for as long as those files stay as they were compiled. The check proves each part is real code; it
    doesn't prove the map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select
@@ -169,7 +169,7 @@ What happens behind every map:
 
 | Package | What it does |
 | --- | --- |
-| `@illuminate/facts` | What the code says, read deterministically: imports, symbols, calls, routes, table reads and writes, fetch → route links. TS/JS via oxc, Python, Go and Swift via tree-sitter. Carried over from the hackathon harness with its tests. |
+| `@illuminate/facts` | What the code says, read deterministically: imports, symbols, calls, routes, table reads and writes, fetch → route links. TS/JS via oxc; Python, Go, Swift, C, C++ and Objective-C via tree-sitter. Carried over from the hackathon harness with its tests. |
 | `@illuminate/core` | The map format (`parseMap`), the checker (`check`), map edits, and read-only repo access that never reads secrets. |
 | `@illuminate/server` | The Claude map maker and explainer (Agent SDK, read-only tools, secret guard), fixes, the local HTTP/WebSocket server, and the `illume` CLI. |
 | `@illuminate/viewer` | The React Flow + ELK viewer: the map, walkthrough, answers, fixes and the input bar. |

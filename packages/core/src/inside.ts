@@ -4,7 +4,7 @@
 // (small helpers don't count). Enough of them, or a long function of its own (its steps are inside it), and the box can
 // open ("Go inside"). An area opens on what its boxes reach together. It is not a claim about the code, so it isn't
 // part of `check()`.
-import { DEFAULT_IGNORE, listRepoFiles, type SymbolFact } from '@illuminate/facts';
+import { DEFAULT_IGNORE, listRepoFiles, treeSitterLang, type SymbolFact } from '@illuminate/facts';
 import { checkEvidence, DEFAULT_LINE_WINDOW, sidesOf, type Side } from './check';
 import type { CodeMap, MapNode } from './format';
 
@@ -29,7 +29,7 @@ const isFunction = (s: SymbolFact) => s.kind !== 'property' && s.kind !== 'type'
 
 /** The function a box is about: the one it names, or the innermost one around its first cited line that's found. */
 function functionOf(side: Side, node: MapNode): string | null {
-  if (node.symbol) return node.symbol;
+  if (node.symbol) return side.facts.bodyOf(node.symbol);
   for (const e of node.evidence) {
     const c = checkEvidence(side.repo, e, DEFAULT_LINE_WINDOW);
     const text = side.repo.text(e.file);
@@ -58,6 +58,13 @@ function functionOf(side: Side, node: MapNode): string | null {
   return null;
 }
 
+const nameOf = (id: string) => id.slice(id.indexOf('#') + 1).replace(/~\d+$/, '').replace(/\([^)]*\)$/, '');
+/** The type an initialiser makes one of: Swift's `Oven.init`, Objective-C's `Oven.initWithRacks:`, C++'s `Oven.Oven`. */
+function madeBy(id: string): string | null {
+  const [, type, own] = /^(.+)\.([^.]+)$/.exec(nameOf(id)) ?? [];
+  return type && own && (/^init(?:$|[A-Z:])/.test(own) || own === type.slice(type.lastIndexOf('.') + 1)) ? type : null;
+}
+
 type Reach = { fn: string; reached: string[]; lines: number };
 
 /**
@@ -70,7 +77,7 @@ function reachOf(map: CodeMap, root: string, options: OpenableOptions): Map<stri
   const depth = options.depth ?? 2;
   if (map.view === 'journey' || map.since) return out;
   const { now } = sidesOf({}, root);
-  const onMap = map.nodes.flatMap((n) => (n.symbol ? [n.symbol] : []));
+  const onMap = map.nodes.flatMap((n) => (n.symbol ? now.facts.partsOf(n.symbol) : []));
   const minLines = options.lines ?? 5;
   /** How many lines a function of the repo is, or null when the facts know no such function. */
   const size = new Map<string, number | null>();
@@ -84,13 +91,8 @@ function reachOf(map: CodeMap, root: string, options: OpenableOptions): Map<stri
     return size.get(id)!;
   };
   const known = (id: string) => linesOf(id) !== null;
-  /** The repo functions a function calls (settled against the files it calls into). */
-  const callees = (fn: string): string[] => {
-    const file = fileOf(fn);
-    const raw = (now.facts.get(file)?.calls ?? []).filter((c) => within(c.from, fn) && c.to.includes('#') && !c.to.startsWith('vendor:'));
-    const files = [...new Set(raw.map((c) => fileOf(c.to)))];
-    return now.facts.calls(file, files).filter((c) => within(c.from, fn) && c.to.includes('#')).map((c) => c.to);
-  };
+  /** The repo functions a function calls. */
+  const callees = (fn: string): string[] => now.facts.callsFrom(fn).filter((c) => c.to.includes('#')).map((c) => c.to);
 
   for (const node of map.nodes) {
     if (node.proposed || node.removed) continue;
@@ -113,8 +115,9 @@ function reachOf(map: CodeMap, root: string, options: OpenableOptions): Map<stri
       }
       frontier = next.filter((to) => !onMap.some((s) => within(to, s)));
     }
-    // Making a Swift type reaches the type and its initialiser: one thing, not two.
-    out.set(node.id, { fn, reached: reached.filter((id) => !/\.init(?:\(.*\))?$/.test(id) || !reached.includes(id.slice(0, id.lastIndexOf('.init')))), lines: linesOf(fn) ?? 0 });
+    // Making an object reaches its type and the initialiser that runs: one thing, not two.
+    const names = new Set(reached.map(nameOf));
+    out.set(node.id, { fn, reached: reached.filter((id) => !names.has(madeBy(id) ?? '')), lines: linesOf(fn) ?? 0 });
   }
   return out;
 }
@@ -159,7 +162,7 @@ const MAX_VARIANTS = 12;
 /** A field whose values are states a thing goes through (loading, ready), not kinds of it. */
 const STATE_FIELDS = new Set(['state', 'status', 'phase', 'stage', 'step', 'loading']);
 const wordsOf = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_\-.]+/).map((w) => w.toLowerCase()).filter(Boolean);
-const shortName = (id: string) => id.slice(id.indexOf('#') + 1).split('.').pop()!.replace(/~\d+$/, '').replace(/\(.*\)$/, '');
+const shortName = (id: string) => id.slice(id.indexOf('#') + 1).split('.').pop()!.replace(/~\d+$/, '').replace(/\(.*\)$|:.*$/, '');
 const distinct = (xs: Iterable<string>) => [...new Set(xs)];
 const lastWord = (name: string) => wordsOf(name).at(-1) ?? '';
 
@@ -194,6 +197,31 @@ function swiftKinds(body: string): { cases: string[]; list: string[]; fields: Ma
 }
 
 /**
+ * And in C, C++ and Objective-C: `case Kind::Rye:` or `case LoafKindRye:` under a `switch`, and values compared with one.
+ * A state is told by what is compared or by its enum's name, which is written before the case or at the start of it.
+ */
+function cKinds(body: string): { cases: string[]; list: string[]; fields: Map<string, string[]> } {
+  const code = body.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+  const isState = (names: readonly string[], on: string) => {
+    const words = names.map((n) => wordsOf(n.replace(/.*::/, '')));
+    const common = (words[0] ?? []).filter((w, i) => words.every((x) => x[i] === w));
+    const types = names.map((n) => lastWord(n.split('::').at(-2) ?? ''));
+    return STATE_FIELDS.has(lastWord(on)) || STATE_FIELDS.has(common.at(-1) ?? '') || types.some((t) => STATE_FIELDS.has(t));
+  };
+  const short = (names: readonly string[]) => names.map((n) => n.replace(/.*::/, ''));
+  let cases: string[] = [];
+  const all = [...code.matchAll(/\bswitch\s*\(([^{]*)\)\s*\{/g)];
+  all.forEach((m, i) => {
+    const names = [...code.slice(m.index, all[i + 1]?.index).matchAll(/\bcase\s+((?:\w+\s*::\s*)*[A-Za-z_]\w*)\s*:(?!:)/g)].map((c) => c[1]!.replace(/\s/g, ''));
+    if (distinct(names).length > cases.length && !isState(names, m[1]!.replace(/\W+$/, ''))) cases = distinct(short(names));
+  });
+  const fields = new Map<string, string[]>();
+  for (const m of code.matchAll(/(\w+)(?:\(\))?\s*[!=]=\s*((?:\w+::)+\w+|k?[A-Z]\w*[a-z]\w*)\b(?!\s*\()/g)) fields.set(m[1]!, [...(fields.get(m[1]!) ?? []), m[2]!]);
+  for (const [on, names] of fields) if (isState(names, on)) fields.delete(on); else fields.set(on, short(names));
+  return { cases, list: [], fields };
+}
+
+/**
  * For each box: whether the code under it picks between several like things, and their names. Code only, like
  * `openable`, and it only suggests: measured on saved maps, it found every box that really stands for several kinds,
  * and about as many that merely branch on a type (drawing each kind of box, reading kinds of message), so Claude decides
@@ -210,7 +238,7 @@ export function variantsOf(map: CodeMap, root: string, options: OpenableOptions 
   const out: Record<string, VariantCandidates> = {};
   if (map.view === 'journey') return out;
   const { now } = sidesOf({}, root);
-  const onMap = map.nodes.flatMap((n) => (n.symbol ? [n.symbol] : []));
+  const onMap = map.nodes.flatMap((n) => (n.symbol ? now.facts.partsOf(n.symbol) : []));
   const minLines = options.lines ?? 5;
   const bodyOf = (id: string): string | null => {
     const file = fileOf(id);
@@ -218,12 +246,9 @@ export function variantsOf(map: CodeMap, root: string, options: OpenableOptions 
     const text = sym ? now.repo.text(file) : null;
     return sym && text !== null ? text.slice(sym.span.start, sym.span.end) : null;
   };
-  const callees = (fn: string): string[] => {
-    const file = fileOf(fn);
-    const raw = (now.facts.get(file)?.calls ?? []).filter((c) => within(c.from, fn) && c.to.includes('#') && !c.to.startsWith('vendor:'));
-    const files = [...new Set(raw.map((c) => fileOf(c.to)))];
-    return distinct(now.facts.calls(file, files).filter((c) => within(c.from, fn) && c.to.includes('#')).map((c) => c.to));
-  };
+  const callees = (fn: string): string[] => distinct(now.facts.callsFrom(fn).filter((c) => c.to.includes('#')).map((c) => c.to));
+
+  const isClass = (id: string) => now.facts.get(fileOf(id))?.symbols.find((s) => s.id === id)?.kind === 'class';
 
   let swiftStates: Set<string>[] | null = null;
   /**
@@ -246,6 +271,7 @@ export function variantsOf(map: CodeMap, root: string, options: OpenableOptions 
     const body = fn ? bodyOf(fn) : null;
     if (!fn || body === null) continue;
     const swift = fileOf(fn).endsWith('.swift') ? swiftKinds(body) : null;
+    const own = swift ?? (treeSitterLang(fileOf(fn)) === 'c' ? cKinds(body) : null);
     const found = (names: string[], how: VariantCandidates['how']) => {
       const n = distinct(names);
       if (n.length < MIN_VARIANTS || out[node.id]) return;
@@ -253,13 +279,13 @@ export function variantsOf(map: CodeMap, root: string, options: OpenableOptions 
       out[node.id] = { names: n.slice(0, MAX_VARIANTS), how };
     };
 
-    found(swift ? swift.cases : [...body.matchAll(/\bcase\s+(['"`])([^'"`\n]{1,40})\1\s*:/g)].map((m) => m[2]!), 'cases');
+    found(own ? own.cases : [...body.matchAll(/\bcase\s+(['"`])([^'"`\n]{1,40})\1\s*:/g)].map((m) => m[2]!), 'cases');
 
     // Functions it calls (not on the map, not tiny) that share a word, by their first or last word.
     const called = callees(fn).filter((c) => !within(c, fn) && !onMap.some((s) => within(c, s)) && (bodyOf(c)?.split('\n').length ?? 0) >= minLines);
     const byWord = new Map<string, string[]>();
     for (const c of called) {
-      if (swift && /^[A-Z]/.test(shortName(c))) continue; // making a type, not calling a function
+      if (own && (swift ? /^[A-Z]/.test(shortName(c)) : madeBy(c) || isClass(c))) continue; // making a type, not calling a function
       const w = wordsOf(shortName(c));
       if (w.length < 2) continue;
       for (const k of [`first:${w[0]}`, `last:${w.at(-1)}`]) byWord.set(k, [...(byWord.get(k) ?? []), shortName(c)]);
@@ -269,9 +295,9 @@ export function variantsOf(map: CodeMap, root: string, options: OpenableOptions 
 
     found([...body.matchAll(/\{\s*(?:id|name|key|kind|type|mode|view)\s*:\s*(['"`])([^'"`\n$]{1,40})\1/g)].map((m) => m[2]!), 'list');
 
-    if (swift) found(swift.list, 'list');
+    if (own) found(own.list, 'list');
 
-    const byField = new Map<string, string[]>(swift?.fields);
+    const byField = new Map<string, string[]>(own?.fields);
     for (const m of body.matchAll(/([\w$]+)\s*[!=]==?\s*(['"`])([^'"`\n$]{1,40})\2/g)) {
       if (STATE_FIELDS.has(m[1]!.toLowerCase())) continue;
       byField.set(m[1]!, [...(byField.get(m[1]!) ?? []), m[3]!]);

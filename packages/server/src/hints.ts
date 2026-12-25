@@ -1,7 +1,7 @@
 // The explorer's head start: what a quick deterministic scan already knows (ways in, routes, which requests hit which
 // routes, which tables are written), so Claude spends its reading on the question instead of on finding the edges.
 import * as fs from 'node:fs';
-import { findFetchSites, initTreeSitter, matchRoute, scanRepoFacts, type RepoScan } from '@illuminate/facts';
+import { findFetchSites, initTreeSitter, matchRoute, scanRepoFacts, type RepoScan, type SymbolFact } from '@illuminate/facts';
 import { recentChanges } from './changes';
 
 const MAX_LINES = 40;
@@ -10,7 +10,9 @@ const MAX_SYMBOL_FILES = 150;
 const MAX_SYMBOLS_PER_FILE = 40;
 const CITABLE = new Set(['function', 'method', 'component', 'class']);
 /** Tests, fixtures and mocks: code that exists to exercise the app, which a map of the app shouldn't start from. */
-const TEST_FILE = /(^|\/)(test|tests|__tests__|__mocks__|e2e|fixtures?)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|(^|\/)\w*Tests?\/.*\.swift$|Tests?\.swift$/;
+const TEST_FILE = /(^|\/)(test|tests|__tests__|__mocks__|e2e|fixtures?)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|(^|\/)\w*Tests?\/.*\.(swift|mm?|h)$|Tests?\.(swift|mm?)$|(_|-)(unit)?tests?\.(c|cc|cpp|cxx|h|hpp|mm)$|(^|\/)test_[^/]*\.(c|cc|cpp|cxx|h|hpp)$/;
+/** What a box can name. A declaration in a header whose code is in another file is left out: the box names the code. */
+const citable = (s: SymbolFact) => CITABLE.has(s.kind) && !s.name.includes('<') && !s.body;
 const section = (title: string, lines: string[], max = MAX_LINES) =>
   lines.length ? [`${title}:`, ...lines.slice(0, max), ...(lines.length > max ? [`  …and ${lines.length - max} more`] : []), ''] : [];
 
@@ -21,7 +23,7 @@ const section = (title: string, lines: string[], max = MAX_LINES) =>
 export function symbolIndex(scan: RepoScan): string[] {
   return Object.values(scan.fileFacts)
     .filter((f) => !TEST_FILE.test(f.path))
-    .map((f) => ({ path: f.path, names: f.symbols.filter((s) => CITABLE.has(s.kind) && !s.name.includes('<')).map((s) => s.name) }))
+    .map((f) => ({ path: f.path, names: f.symbols.filter(citable).map((s) => s.name) }))
     .filter((f) => f.names.length)
     .sort((a, b) => a.path.localeCompare(b.path))
     .map((f) => `  - ${f.path}: ${f.names.slice(0, MAX_SYMBOLS_PER_FILE).join(', ')}${f.names.length > MAX_SYMBOLS_PER_FILE ? `, …and ${f.names.length - MAX_SYMBOLS_PER_FILE} more` : ''}`);
@@ -29,7 +31,7 @@ export function symbolIndex(scan: RepoScan): string[] {
 
 /** Function names by file, for suggesting the real name when a claim cites one the code doesn't have. */
 export function symbolIndexOf(scan: RepoScan | null): (file: string) => readonly string[] {
-  return (file) => scan?.fileFacts[file]?.symbols.filter((s) => CITABLE.has(s.kind) && !s.name.includes('<')).map((s) => s.name) ?? [];
+  return (file) => scan?.fileFacts[file]?.symbols.filter(citable).map((s) => s.name) ?? [];
 }
 
 /**

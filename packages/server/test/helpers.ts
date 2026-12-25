@@ -8,7 +8,6 @@ import type { Agent, AgentRequest, AgentResponse } from '../src/agent';
 
 export const CARE_APP = fileURLToPath(new URL('../../core/test/fixtures/care-app', import.meta.url));
 export const CARE_MAP: Record<string, any> = JSON.parse(readFileSync(fileURLToPath(new URL('../../core/test/fixtures/care-app.map.json', import.meta.url)), 'utf8'));
-const BAKERY = fileURLToPath(new URL('../../facts/test/fixture-swift', import.meta.url));
 
 const dirs: string[] = [];
 export function copyCareApp(): string {
@@ -17,11 +16,11 @@ export function copyCareApp(): string {
   cpSync(CARE_APP, dir, { recursive: true });
   return dir;
 }
-/** A copy of the Swift fixture (a made-up bakery), committed. */
-export function copyBakery(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'illuminate-swift-server-'));
+/** A copy of the Swift fixture (a made-up bakery), or of the C, C++ and Objective-C one, committed. */
+export function copyBakery(of: 'swift' | 'c' = 'swift'): string {
+  const dir = mkdtempSync(join(tmpdir(), `illuminate-${of}-server-`));
   dirs.push(dir);
-  cpSync(BAKERY, dir, { recursive: true });
+  cpSync(fileURLToPath(new URL(`../../facts/test/fixture-${of}`, import.meta.url)), dir, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, stdio: 'ignore' });
   git('init', '-q');
   git('add', '-A');

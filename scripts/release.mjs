@@ -29,9 +29,9 @@ for (const ws of ['facts', 'core', 'server']) {
 // What stays a dependency rather than being bundled: the parsers (native builds and .wasm files found on disk), and
 // what they load. Everything else in `deps` is bundled.
 const SEPARATE = ['oxc-parser', 'oxc-resolver', '@vscode/tree-sitter-wasm', '@anthropic-ai/claude-agent-sdk'];
-// Of @vscode/tree-sitter-wasm, only the runtime and the Python and Go grammars are used: they are copied beside the
-// bundle (`initTreeSitter` looks there first), and the package isn't a dependency of the published one.
-const COPIED = { '@vscode/tree-sitter-wasm': ['tree-sitter.js', 'tree-sitter.wasm', 'tree-sitter-python.wasm', 'tree-sitter-go.wasm'] };
+// Of @vscode/tree-sitter-wasm, only the runtime and the Python, Go and C++ grammars are used: they are copied beside
+// the bundle (`initTreeSitter` looks there first), and the package isn't a dependency of the published one.
+const COPIED = { '@vscode/tree-sitter-wasm': ['tree-sitter.js', 'tree-sitter.wasm', 'tree-sitter-python.wasm', 'tree-sitter-go.wasm', 'tree-sitter-cpp.wasm'] };
 // Optional speed-ups `ws` tries to load and does without.
 const ABSENT = ['bufferutil', 'utf-8-validate'];
 

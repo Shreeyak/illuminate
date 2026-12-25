@@ -1,6 +1,6 @@
 // The checker: decides which claims in a map the code actually backs. It reads the repo and never writes. One function,
 // used everywhere a map reaches a person: when it's published, on every answer, when a saved map is reopened, after a fix.
-// No model calls. Python, Go and Swift facts need `initTreeSitter()` to have been awaited once; TS/JS needs nothing.
+// No model calls. Every language but TS/JS needs `initTreeSitter()` to have been awaited once.
 import {
   DEFAULT_IGNORE,
   carryResolver,
@@ -174,19 +174,36 @@ function factsFor(repo: RepoReader, exists: Exists, base?: BaseReader) {
     }
     return cache.get(file) ?? null;
   };
+  /** Calls made in `file`, settled against the symbols of `file` and `others`. */
+  const calls = (file: string, others: readonly string[]): CallFact[] => {
+    const own = get(file);
+    if (!own) return [];
+    const known: Record<string, FileFacts> = {};
+    for (const p of [file, ...others]) {
+      const f = get(p);
+      if (f) known[p] = f;
+    }
+    return settleCalls(own.calls, symbolNames(known));
+  };
+  /** The symbol that is a symbol's code: another one for a declaration in a C, C++ or Objective-C header, else itself. */
+  const bodyOf = (symbol: string): string => get(fileOf(symbol))?.symbols.find((s) => s.id === symbol)?.body ?? symbol;
+  /** Every symbol whose code is a symbol's: its own, and what is declared in it and written elsewhere (a class's methods). */
+  const partsOf = (symbol: string): string[] => {
+    const bodies = [...new Set((get(fileOf(symbol))?.symbols ?? []).flatMap((s) => (s.body && within(s.id, symbol) ? [s.body] : [])))];
+    return [symbol, ...bodies.filter((b) => !bodies.some((o) => o !== b && within(b, o)))];
+  };
   return {
     get,
     compiled,
-    /** Calls made in `file`, settled against the symbols of `file` and `others`. */
-    calls(file: string, others: readonly string[]): CallFact[] {
-      const own = get(file);
-      if (!own) return [];
-      const known: Record<string, FileFacts> = {};
-      for (const p of [file, ...others]) {
-        const f = get(p);
-        if (f) known[p] = f;
-      }
-      return settleCalls(own.calls, symbolNames(known));
+    bodyOf,
+    partsOf,
+    /** Calls made in a symbol's code, settled against the symbols of `others` (by default, the files it calls into). */
+    callsFrom(symbol: string, others?: readonly string[]): CallFact[] {
+      const parts = partsOf(symbol);
+      return [...new Set(parts.map(fileOf))].flatMap((file) => {
+        const mine = (list: readonly CallFact[]) => list.filter((c) => parts.some((p) => within(c.from, p)));
+        return mine(calls(file, others ?? [...new Set(mine(get(file)?.calls ?? []).flatMap((c) => (c.to.includes('#') && !c.to.startsWith('vendor:') ? [fileOf(c.to)] : [])))]));
+      });
     },
   };
 }
@@ -334,11 +351,17 @@ function nodeChange(n: MapNode, c: ClaimCheck, now: Side, base: BaseSide): Chang
     const cur = symbolIn(now, n.symbol);
     if (cur && !base.repo.has(file)) return { kind: 'added' };
     if (cur && base.facts.get(file)) {
-      const old = symbolBefore(cur, now, base);
-      if (!old) return { kind: 'added' };
-      if (old.sigHash === cur.sigHash && old.bodyHash === cur.bodyHash) return null;
-      const diff = lineDiff(base.repo.text(file)!.slice(old.span.start, old.span.end), now.repo.text(file)!.slice(cur.span.start, cur.span.end));
-      return { kind: 'changed', ...(diff?.length && { diff }) };
+      if (!symbolBefore(cur, now, base)) return { kind: 'added' };
+      // A declaration in a header is about its code, which is in another file.
+      const parts = now.facts.partsOf(n.symbol).flatMap((id) => symbolIn(now, id) ?? []);
+      const changed = parts.flatMap((s) => {
+        const old = symbolBefore(s, now, base);
+        if (old?.sigHash === s.sigHash && old.bodyHash === s.bodyHash) return [];
+        const [was, is] = [old ? base.repo.text(s.file)!.slice(old.span.start, old.span.end) : '', now.repo.text(s.file)!.slice(s.span.start, s.span.end)];
+        return [lineDiff(was, is)?.filter((l) => old || l.startsWith('+')) ?? []];
+      });
+      const diff = changed.flat();
+      return changed.length ? { kind: 'changed', ...(diff.length && { diff }) } : null;
     }
   }
   const fresh = n.evidence.flatMap((e, i) => (hasLine(base, e.file, e.text) ? [] : [{ file: e.file, line: c.evidence[i]?.foundAt ?? e.line }]));
@@ -403,15 +426,23 @@ function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cm
 
 /** Whether `from` makes a call that could reach `to`, where the code doesn't say which declaration it reaches. */
 function mayCall(facts: Facts, from: string, to: string): boolean {
-  return !!facts.get(fileOf(from))?.maybe?.some((m) => within(m.from, from) && m.to === to);
+  const body = facts.bodyOf(to);
+  return facts.partsOf(from).some((p) => facts.get(fileOf(p))?.maybe?.some((m) => within(m.from, p) && (m.to === to || m.to === body)));
 }
 
-/** Whether a line cited in the caller's file has the called function's name; for an initialiser, its type's does too. */
-function namesCall(repo: RepoReader, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
+/**
+ * Whether a line cited in the caller's code has the called function's name; for an initialiser, its type's does too. An
+ * Objective-C method is named by the first word of its selector (`ring:times:`), or, when it sets a property, by that.
+ */
+function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
   const path = to.slice(to.indexOf('#') + 1).replace(/~\d+$/, '').replace(/\([^)]*\)$/, '').split('.');
-  const names = path.at(-1) === 'init' ? path.slice(-2) : path.slice(-1);
+  const own = path.at(-1)!;
+  const names = own === 'init' ? path.slice(-2) : [own.replace(/:.*$/, '')];
+  const property = /^set(\p{Lu})([^:]*):$/u.exec(own);
+  if (property) names.push(property[1]!.toLowerCase() + property[2]!, property[1]! + property[2]!);
+  const files = facts.partsOf(from).map(fileOf);
   return evidence.some((x) => {
-    if (x.file !== fileOf(from) || x.foundAt === null) return false;
+    if (!files.includes(x.file) || x.foundAt === null) return false;
     const words = repo.text(x.file)?.split('\n')[x.foundAt - 1]?.split(/[^\p{L}\p{N}_]+/u) ?? [];
     return names.some((n) => words.includes(n));
   });
@@ -434,8 +465,8 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
 
   if (e.kind === 'calls') {
     if (!from.symbol || !to.symbol) return result(evidence, reasons, 'text');
-    const calls = facts.calls(fileOf(from.symbol), [fileOf(to.symbol)]);
-    const made = calls.filter((c) => within(c.from, from.symbol!) && c.to === to.symbol);
+    const reaches = [to.symbol, facts.bodyOf(to.symbol)];
+    const made = facts.callsFrom(from.symbol, reaches.map(fileOf)).filter((c) => reaches.includes(c.to));
     if (made.length) return result(evidence, reasons, made.every((c) => c.confidence === 'typed') ? 'compiler' : 'fact');
     const goes = facts.compiled.ruledOut(from.symbol, to.symbol);
     if (goes) {
@@ -448,7 +479,7 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler.
     const ask = (may || !isAddition(e)) && [fromFile, toFile].every((f) => f.endsWith('.swift') && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
     const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }) });
-    if (may && namesCall(repo, evidence, from.symbol, to.symbol)) return unsure('name');
+    if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol)) return unsure('name');
     reasons.push(may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
     return unsure('fact');
   }
@@ -462,7 +493,8 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
   }
 
   if (e.kind === 'imports') {
-    if (!fromFacts.imports.some((i) => i.to === toFile)) reasons.push(`${fromFile} doesn't import ${toFile}`);
+    // Importing a header is importing the file with its code.
+    if (!fromFacts.imports.some((i) => i.to === toFile || facts.get(i.to)?.symbols.some((s) => s.body && fileOf(s.body) === toFile))) reasons.push(`${fromFile} doesn't import ${toFile}`);
     return result(evidence, reasons, 'fact');
   }
 
