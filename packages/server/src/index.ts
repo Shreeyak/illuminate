@@ -6,7 +6,8 @@ export { applyFix, connectAfterFix, proposeFix, undoFix, type AppliedFix, type F
 export { headStart } from './hints';
 export { makeMap, type MakeOptions, type MakeResult } from './maker';
 export { ANSWER_SCHEMA, MAP_SCHEMA, RawAnswer, RawFix } from './schemas';
-export { startServer, type IlluminateServer, type JobKind, type InsideSet, type Insides, type JobState, type PageAgent, type ServerEvent, type ServerOptions } from './server';
+export { type CompileResult, type SwiftBuild } from './compiler';
+export { startServer, type CompilerState, type IlluminateServer, type JobKind, type InsideSet, type Insides, type JobState, type PageAgent, type ServerEvent, type ServerOptions } from './server';
 export { createStore, type MapMeta, type Store, type StoredMap } from './store';
 export { createBridge, type Bridge, type BridgeRequest } from './bridge';
 export { CHANNEL_INSTRUCTIONS, createChannel, partsOf, requestText, runChannel, type ChannelOptions } from './channel';

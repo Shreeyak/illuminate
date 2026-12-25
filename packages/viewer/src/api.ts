@@ -1,5 +1,5 @@
 // Talking to the local illuminate server. The token comes from the link illuminate printed (`?t=…`) and goes on every call.
-import type { Answer, CheckReport, CodeMap, CodeView, Insides, MapKind, MapMeta, PageAgent, Selection, ServerEvent } from './types';
+import type { Answer, CheckReport, CodeMap, CodeView, CompilerState, Insides, MapKind, MapMeta, PageAgent, Selection, ServerEvent, SwiftBuild } from './types';
 
 function readToken(): string {
   const fromUrl = new URLSearchParams(location.search).get('t');
@@ -51,6 +51,8 @@ export type MapPayload = {
   agent?: PageAgent;
   /** Which boxes open into a map of their inside, and which insides are drawn or being drawn (missing from an older server). */
   insides?: Insides;
+  /** What could be built to ask the Swift compiler about this map's calls (null or missing: nothing). */
+  compiler?: CompilerState | null;
 };
 
 export const api = {
@@ -77,6 +79,11 @@ export const api = {
     call<CodeView & { root: string }>('GET', `/api/maps/${encodeURIComponent(id)}/code?item=${encodeURIComponent(item)}${when === 'before' ? '&when=before' : ''}`),
   /** The code an answer's notes point at. */
   answerCode: (id: string, answerId: string) => call<CodeView & { root: string }>('GET', `/api/maps/${encodeURIComponent(id)}/answers/${encodeURIComponent(answerId)}/code`),
+  /** Check the map against the code again; the result comes as a `map` event. */
+  recheck: (id: string) => call<{ report: CheckReport }>('POST', `/api/maps/${encodeURIComponent(id)}/recheck`),
+  /** Build the project to ask the Swift compiler what calls reach: only ever from the person's click. */
+  compile: ({ path, scheme }: SwiftBuild) => call<{ ok: true }>('POST', '/api/compiler', { path, scheme }),
+  stopCompile: () => call<{ ok: true }>('DELETE', '/api/compiler'),
   /** Stop the local illuminate server. Refused while Claude is working on a map. */
   stop: () => call<{ ok: true }>('POST', '/api/stop'),
 };

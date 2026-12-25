@@ -6,6 +6,7 @@ export { diffSymbols } from './facts/diff';
 export { extract, extractFacts, settleCalls, type ExtractContext, type PackageEntry, type Resolve } from './facts/extract';
 export { hashText, squash } from './facts/hash';
 export { normalizeRoutePath, routeId } from './facts/routes';
+export { compiledCalls, parseSwiftIndex, type CompiledCalls, type CompiledFile, type SwiftIndex } from './facts/swift-index';
 export { findReads, parseSqlTables } from './facts/tables';
 export { diskLangContext, extractTreeSitter, initTreeSitter, treeSitterLang, treeSitterReady } from './facts/treesitter';
 export { globMatcher, matchesAny } from './glob';

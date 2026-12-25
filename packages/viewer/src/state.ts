@@ -1,7 +1,7 @@
 // Everything the map screen shows, as a pure reducer over server payloads, live events and clicks.
 import type { MapPayload } from './api';
 import { updatedAgent, DEFAULT_AGENT } from './asking';
-import type { Answer, CheckReport, CodeMap, FixProposal, Insides, MapEdge, MapMeta, PageAgent, Selection, ServerEvent } from './types';
+import type { Answer, CheckReport, CodeMap, CompilerState, FixProposal, Insides, MapEdge, MapMeta, PageAgent, Selection, ServerEvent } from './types';
 import type { Splits } from './layout';
 
 /** What is selected on the map: boxes, arrows, missing connections, and whole areas. */
@@ -50,6 +50,8 @@ export type State = {
   agent: PageAgent;
   /** Which boxes open into a map of their inside, and which insides are drawn or being drawn. */
   insides: Insides | null;
+  /** What could be built to ask the Swift compiler about calls, and the build running now. */
+  compiler: CompilerState | null;
 };
 
 export type Action =
@@ -95,6 +97,7 @@ export const initialState = (mapId: string): State => ({
   connected: false,
   agent: DEFAULT_AGENT,
   insides: null,
+  compiler: null,
 });
 
 export const currentView = (s: State): View | null => s.views[s.viewIndex] ?? null;
@@ -269,6 +272,7 @@ export function reducer(s: State, a: Action): State {
         fixes: fixesFrom(p.answers, s.fixes, p.fixes ?? {}),
         agent: updatedAgent(s.agent, p.agent),
         insides: p.insides ?? null,
+        compiler: p.compiler ?? null,
       };
     }
     case 'missing':
@@ -278,6 +282,7 @@ export function reducer(s: State, a: Action): State {
     case 'event': {
       const e = a.event;
       if (e.type === 'agent') return { ...s, agent: e.agent };
+      if (e.type === 'compiler') return s.compiler ? { ...s, compiler: { ...s.compiler, building: e.building, last: e.last } } : s;
       if (e.mapId !== s.mapId) return s;
       if (e.type === 'job') {
         if (e.status === 'started') return { ...s, job: { kind: e.job, question: e.question, progress: [], startedAt: e.at ?? Date.now() }, error: null, phase: e.job === 'make' ? 'making' : s.phase };
@@ -288,7 +293,7 @@ export function reducer(s: State, a: Action): State {
       if (e.type === 'map') {
         const keep = (ids: string[]) => ids.filter((id) => e.map.nodes.some((n) => n.id === id) || e.map.edges.some((x) => x.id === id) || e.map.absences.some((x) => x.id === id));
         const selection = { nodes: keep(s.selection.nodes), edges: keep(s.selection.edges), absences: keep(s.selection.absences), areas: s.selection.areas.filter((id) => e.map.areas.some((a) => a.id === id)) };
-        return { ...s, phase: 'ready', meta: e.meta, map: e.map, report: e.report, selection, insides: e.insides ?? s.insides };
+        return { ...s, phase: 'ready', meta: e.meta, map: e.map, report: e.report, selection, insides: e.insides ?? s.insides, compiler: e.compiler === undefined ? s.compiler : e.compiler };
       }
       if (e.type === 'insides') return { ...s, insides: e.insides };
       if (e.type === 'answer') {
