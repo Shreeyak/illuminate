@@ -67,6 +67,11 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
 - Packages: `facts` (deterministic code facts) → `core` (format, checker, map edits, safe repo reads) → `server`
   (maker, explainer, fixes, HTTP/WebSocket server, CLI) → `viewer` (React Flow + ELK). The viewer imports server and
   core types only (`import type`), never their runtime code.
+- **This fork's `.claude-plugin/marketplace.json` runs the plugin from the checkout.** Its entry points at the repo root
+  and starts `packages/server/bin/illuminate.mjs`, so a marketplace added from this folder runs the code here, after
+  `npm ci` and `npm run build`. It passes `--liftoff-only` (see Swift below); if a new Node says `bad option`, take it
+  out. The entry doesn't work added from GitHub (no `node_modules`) or in Codex. Upstream's entry has
+  `"source": "./plugin"` and neither `skills` nor `mcpServers`; what follows describes that one.
 - The agent skill is `plugin/skills/illuminate/SKILL.md`. The Claude Code plugin is `plugin/` (its MCP server runs
   `npx -y @johnz4021/illuminate@<version> channel`), listed by `.claude-plugin/marketplace.json` at the repo root.
   Codex reads the same marketplace and installs `plugin/` from `plugin/.codex-plugin/plugin.json` (`codex plugin
