@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, openable, openableAreas, readCapture, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
+import { initTreeSitter } from '@illuminate/facts';
 import { sdkAgent, type Agent, type Progress } from './agent';
 import { answer, type Answer, type Selection } from './explainer';
 import { applyFix, connectAfterFix, undoFix, type AppliedFix, type FixProposal } from './fixes';
@@ -133,6 +134,8 @@ class HttpError extends Error {
 
 export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const root = fs.realpathSync(o.root);
+  // A saved map is checked as soon as it is opened, which can be before anything was mapped (and loaded them) here.
+  await initTreeSitter().catch((err: unknown) => console.error(`Python, Go and Swift files can't be read: ${err instanceof Error ? err.message : String(err)}`));
   const agent = o.agent ?? sdkAgent;
   const token = o.token ?? crypto.randomBytes(18).toString('base64url');
   const viewerDir = o.viewerDir ?? DEFAULT_VIEWER;

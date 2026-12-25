@@ -75,11 +75,11 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   plain-JavaScript dependencies bundled in too (their licences in `THIRD_PARTY_LICENSES`), plus the built viewer
   without source maps. Claude Code stops a plugin's server that hasn't started within 30 s, and stopping `npx`
   mid-install leaves a half-written copy it then reuses, so the first download is kept small (~3 MB): only the oxc
-  parsers stay dependencies (pinned; npm picks their per-platform native build), the Python and Go grammars are copied
-  in as just the four tree-sitter files used (`dist/tree-sitter`, the runtime as `.cjs`; `initTreeSitter` looks there
-  first), and the Agent SDK is an optional peer (a ~250 MB Claude Code binary only the standalone CLI uses;
-  `sdkAgent` loads it on first use). Bump `release/package.json`, then each plugin the release
-  is for, on its own: Claude Code's is `plugin/.claude-plugin/plugin.json` (its version and its inline `npx` args), plus
+  parsers stay dependencies (pinned; npm picks their per-platform native build), the Python, Go and Swift grammars are
+  copied in as just the five tree-sitter files used (`dist/tree-sitter`, the runtime as `.cjs`; `initTreeSitter` looks
+  there first; Swift's is kept in `packages/facts/grammars`), and the Agent SDK is an optional peer (a ~250 MB Claude
+  Code binary only the standalone CLI uses; `sdkAgent` loads it on first use). Bump `release/package.json`, then each
+  plugin the release is for, on its own: Claude Code's is `plugin/.claude-plugin/plugin.json` (its version and its inline `npx` args), plus
   the `npx` command in INSTALL.md's "If it doesn't work" and the skill's troubleshooting step 5; Codex's is
   `plugin/.codex-plugin/plugin.json` (its version) and the `npx` args in `plugin/.codex-mcp.json` (Codex rejects an
   inline object). A plugin left out stays on the version it pins. A release for both: `cd release && npm publish
@@ -91,7 +91,7 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   `test/updates.test.ts` checks each plugin pins its own version.
 - `@illuminate/facts` was carried over from the hackathon harness (`../Speedhacks-project/packages/core`) with its tests.
   The harness is a separate project; don't import from it or edit it from here.
-- Test fixtures: `packages/facts/test/{alias-repo,fixture-py,fixture-go}` and `packages/core/test/fixtures/care-app`
+- Test fixtures: `packages/facts/test/{alias-repo,fixture-py,fixture-go,fixture-swift}` and `packages/core/test/fixtures/care-app`
   (planted missing listener). Its `.env` holds a fake key for the secret-refusal tests.
 
 ## How the pieces fit
@@ -100,6 +100,14 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   `.gitignore` names (virtual environments, build output) is read; elsewhere it walks the folder. The head start leaves
   tests and fixtures out, and in a repo with more than 150 files of functions it drops the function list: illuminate
   doesn't try to out-search Claude, it only tries not to get in the way.
+- **Swift** (`facts/src/facts/swift.ts`, `swift-link.ts`): files of a module see each other without importing, so calls
+  are linked by module (package manifest, XcodeGen, Xcode target folders, else one app) and by the type a method is
+  called on. A call that fits several declarations stays unlinked, and so does one whose receiver only the compiler
+  could type (`.init(…)`, most closures' `$0`, overloads told apart by type alone). What the grammar can't read is blanked
+  before parsing (`readable`). A second overload of a name in a file carries its labels (`Oven.init(racks:)`), so the
+  checker pairs overloads by signature when it compares with a commit. There is no language server: the grammar loads
+  with the others, and V8 optimising it the first time a Swift file is parsed takes about 450 MB for a few seconds
+  (`node --liftoff-only` avoids that; the flag does nothing once Node is running).
 - **Make** (`server/src/maker.ts`): `headStart` (a `@illuminate/facts` scan, `hints.ts`) seeds the prompt, including every
   function name by file exactly as the checker knows it (`symbolIndex`) → `Agent` returns JSON against `MAP_SCHEMA` →
   `parseMap` → `check`. Unconfirmed claims get up to two repair rounds on the same session that return only changes
