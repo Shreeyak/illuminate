@@ -29,6 +29,8 @@ type Place = { file: string; scope: CScope };
 type Value = { key: string | null; type: CType; meta: boolean };
 
 const MAX_DEPTH = 10;
+/** How many expressions one can be worked out from, each from the next. */
+const MAX_STEPS = 200;
 const TEST_FILE = /(^|\/)\w*(?:tests?|mocks?|fixtures?)\/|(?:Tests?|Mocks?|_test|_unittest)\.\w+$/i;
 /** Names C's own library has: `<string.h>` is never the repo's `util/string.h`. */
 const C_LIBRARY = new Set(['assert', 'complex', 'ctype', 'errno', 'fenv', 'float', 'inttypes', 'iso646', 'limits', 'locale', 'math', 'setjmp', 'signal', 'stdalign', 'stdarg', 'stdatomic', 'stdbool', 'stddef', 'stdint', 'stdio', 'stdlib', 'stdnoreturn', 'string', 'tgmath', 'threads', 'time', 'uchar', 'wchar', 'wctype', 'unistd', 'fcntl', 'poll', 'pthread', 'sched', 'semaphore', 'syslog', 'termios', 'dirent', 'dlfcn', 'netdb', 'glob', 'regex', 'pwd', 'grp', 'strings', 'malloc', 'alloca', 'memory', 'process', 'io', 'windows', 'zlib']);
@@ -91,8 +93,11 @@ export class CProject {
 
   // -------------------------------------------------------------- what a file sees
 
-  /** The repo's file an `#include` names: beside the file, else the one whose path ends that way, the nearest when several do. */
-  include(from: string, path: string, angled: boolean): string | null {
+  /**
+   * The repo's file an `#include` names: beside the file, else the one whose path ends that way, the nearest when several
+   * do. More than one when they are as near (`liba/util.h` and `libb/util.h`), the likeliest first.
+   */
+  private including(from: string, path: string, angled: boolean): string[] {
     const beside = normalizePath(`${dirname(from)}/${path}`);
     if (!this.byBase) {
       this.byBase = new Map();
@@ -100,19 +105,20 @@ export class CProject {
     }
     const clean = path.replace(/^(?:\.\.?\/)+/, '');
     const same = this.byBase.get(clean.slice(clean.lastIndexOf('/') + 1)) ?? [];
-    if (!angled && beside !== null && same.includes(beside)) return beside;
-    if (angled && C_LIBRARY.has(path.replace(/\.h$/, ''))) return null;
+    if (!angled && beside !== null && same.includes(beside)) return [beside];
+    if (angled && C_LIBRARY.has(path.replace(/\.h$/, ''))) return [];
     let fit = same.filter((f) => f === clean || f.endsWith(`/${clean}`));
     // `<Bakery/Oven.h>`: a framework's headers are all under its name, wherever they are kept.
     if (!fit.length && /^\w+\/[^/]+\.h$/.test(clean)) fit = same.filter((f) => f.split('/').some((d) => d.startsWith(clean.slice(0, clean.indexOf('/')))));
-    return [...fit].sort((a, b) => shared(b, from) - shared(a, from) || a.length - b.length || a.localeCompare(b))[0] ?? null;
+    const near = Math.max(...fit.map((f) => shared(f, from)));
+    return fit.filter((f) => shared(f, from) === near).sort((a, b) => a.length - b.length || a.localeCompare(b));
   }
   private readonly direct = new Map<string, string[]>();
   private includesOf(file: string): string[] {
     let hit = this.direct.get(file);
     if (!hit) {
       const own = this.load(file);
-      this.direct.set(file, (hit = [...new Set((own?.includes ?? []).flatMap((i) => this.include(file, i.path, i.angled) ?? []))]));
+      this.direct.set(file, (hit = [...new Set((own?.includes ?? []).flatMap((i) => this.including(file, i.path, i.angled)))]));
     }
     return hit;
   }
@@ -142,8 +148,7 @@ export class CProject {
       this.users = new Map();
       for (const f of this.files()) {
         for (const m of (this.read(f) ?? '').matchAll(/^[ \t]*#[ \t]*(?:include|import)[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>)/gm)) {
-          const to = this.include(f, (m[1] ?? m[2])!, m[2] !== undefined);
-          if (to) add(this.users, to, f);
+          for (const to of this.including(f, (m[1] ?? m[2])!, m[2] !== undefined)) add(this.users, to, f);
         }
       }
     }
@@ -258,21 +263,53 @@ export class CProject {
     return known.length && head !== 'std' ? null : { key: null, type, meta: false };
   }
 
+  private readonly homes = new Map<string, Set<string>>();
+  /** The files that say what a class is, of those a file sees. */
+  private home(key: string, file: string): Set<string> {
+    const id = `${key}\u0000${file}`;
+    let hit = this.homes.get(id);
+    if (!hit) {
+      const near = this.reach(file); // and reads them, so the classes in them are known
+      const of = (files: Set<string>) => new Set((this.classes.get(key) ?? []).flatMap((c) => (files.has(c.file) ? [c.file] : [])));
+      hit = of(near);
+      if (!hit.size) hit = of(this.around(file));
+      this.homes.set(id, hit);
+    }
+    return hit;
+  }
+  /** Whether what a file calls `key` is another class than the one `at` sees: two programs, or two tests, can each have their own. */
+  private another(key: string, file: string, at: string): boolean {
+    if (!at || file === at || this.classes.get(key)?.some((c) => c.c.objc)) return false;
+    const [ours, theirs] = [this.home(key, at), this.home(key, file)];
+    return ours.size > 0 && theirs.size > 0 && ![...theirs].some((f) => ours.has(f));
+  }
+  private readonly gathered = new Set<string>();
+  /** What says what a class is, as a file sees it. */
+  private parts(key: string, at: string): Cls[] {
+    if (!this.gathered.has(key) && this.classes.get(key)?.some((c) => c.c.objc)) {
+      this.gathered.add(key);
+      for (const f of this.declaring(key.replace(/^@/, ''))) this.load(f);
+    }
+    return (this.classes.get(key) ?? []).filter((c) => !this.another(key, c.file, at));
+  }
+
   private bases(key: string, at: string): string[] {
-    return (this.classes.get(key) ?? []).flatMap((c) => c.c.bases.flatMap((b) => {
+    return this.parts(key, at).flatMap((c) => c.c.bases.flatMap((b) => {
       const to = this.typed(b, { file: c.file, scope: c.c.scope });
-      return to?.key && to.key !== key && (this.seen(c.file, at) || !c.file.endsWith('.h') || !key.includes('::')) ? [to.key] : [];
+      return to?.key && to.key !== key ? [to.key] : [];
     }));
   }
   /** Whether everything a class takes on is in this repo, so that what isn't found on it isn't there. */
-  private whole(key: string, depth = 0): boolean {
-    const all = this.classes.get(key) ?? [];
+  private whole(key: string, at: string, depth = 0): boolean {
+    const all = this.parts(key, at);
     // Only categories of it here: the class itself is an SDK's.
     return depth > MAX_DEPTH || (all.some((c) => c.c.symbol || c.c.kind === 'protocol') && all.every((c) => c.c.bases.every((b) => {
       const to = this.typed(b, { file: c.file, scope: c.c.scope });
-      return !!to?.key && this.whole(to.key, depth + 1);
+      return !!to?.key && this.whole(to.key, c.file, depth + 1);
     })));
   }
+  /** An SDK's class: only categories of it are here. */
+  private isOutside(key: string, at: string): boolean { return !key.startsWith('@') && this.parts(key, at).every((c) => !c.c.symbol); }
   private chain(key: string, at: string): string[] {
     const out = new Set([key]);
     for (const k of out) { if (out.size > 60) break; for (const b of this.bases(k, at)) out.add(b); }
@@ -282,13 +319,13 @@ export class CProject {
   private members(key: string, name: string, at: string, want: (f: CFunction) => boolean = () => true): Fn[] {
     if (/^@|^\w+$/.test(key) && this.loaded.get(at)?.objc) for (const f of this.mentioning(name)) this.load(f); // a category can be in any file
     for (const k of this.chain(key, at)) {
-      const found = (this.functions.get(`${k}::${name}`) ?? []).filter((e) => want(e.f));
+      const found = (this.functions.get(`${k}::${name}`) ?? []).filter((e) => want(e.f) && !this.another(k, e.file, at));
       if (found.length) return found;
     }
     return [];
   }
   private fieldOf(key: string, name: string, at: string): Value | null | undefined {
-    for (const k of this.chain(key, at)) for (const c of this.classes.get(k) ?? []) {
+    for (const k of this.chain(key, at)) for (const c of this.parts(k, at)) {
       const type = c.c.fields.get(name);
       if (type !== undefined) return this.typed(type, { file: c.file, scope: { ...c.c.scope, path: k.split('::') } });
     }
@@ -318,9 +355,20 @@ export class CProject {
     return POINTER.test(v.type.path.at(-1)!) ? this.inside(v) : v;
   }
 
-  private value(e: CExpr, at: Place, pos: number, depth = 0): Value | null {
-    if (depth > MAX_DEPTH) return null;
-    const next = (x: CExpr) => this.value(x, at, pos, depth + 1);
+  /** What each expression of the call being linked is, so that a long chain is followed once and not again at every step. */
+  private readonly worked = new Map<CExpr, Value | null>();
+  private steps = 0;
+  private value(e: CExpr, at: Place, pos: number): Value | null {
+    const hit = this.worked.get(e);
+    if (hit !== undefined || this.steps >= MAX_STEPS) return hit ?? null;
+    this.steps++;
+    const v = this.valueOf(e, at, pos);
+    this.steps--;
+    this.worked.set(e, v);
+    return v;
+  }
+  private valueOf(e: CExpr, at: Place, pos: number): Value | null {
+    const next = (x: CExpr) => this.value(x, at, pos);
     switch (e.k) {
       case 'self': return at.scope.owner && this.classes.has(at.scope.owner) ? { key: at.scope.owner, type: { path: [], args: [] }, meta: at.scope.onClass } : null;
       case 'super': {
@@ -334,7 +382,8 @@ export class CProject {
         const own = e.path.at(-1)!;
         if (e.path.length === 1 && !e.root) {
           const l = this.local(at.scope, own, pos);
-          if (l) return l.local.type ? this.typed(l.local.type, at) : l.local.init ? this.value(l.local.init, { file: at.file, scope: l.scope }, l.local.at, depth + 1) : null;
+          // What it starts as was written before there was one: in `for (auto &loaf : loaf.slices())`, the second is another.
+          if (l) return l.local.type ? this.typed(l.local.type, at) : l.local.init ? this.value(l.local.init, { file: at.file, scope: l.scope }, l.local.at - 1) : null;
           const field = at.scope.owner ? this.fieldOf(at.scope.owner, own, at.file) : undefined;
           if (field !== undefined) return field;
         } else if (e.path.length > 1) { // `Oven::till_`
@@ -361,7 +410,7 @@ export class CProject {
           const on = e.fn.arrow ? this.through(next(e.fn.of)) : next(e.fn.of);
           if (on && !on.key) return e.fn.name === 'get' && POINTER.test(on.type.path.at(-1)!) ? this.inside(on) : ITEM_OF.has(e.fn.name) ? this.item(on) ?? this.through(on) : null;
         }
-        const made = e.fn.k === 'name' && !this.local(at.scope, e.fn.path[0]!, pos) ? this.typed({ path: e.fn.path, args: [] }, at) : null;
+        const made = e.fn.k === 'name' && !this.local(at.scope, e.fn.path[0]!, pos) && !this.isFunction(e.fn, at) ? this.typed({ path: e.fn.path, args: [] }, at) : null;
         if (made?.key) return made;
         const found = this.callees(e, at, pos);
         return found.sure.length ? this.returned(found.sure, null, at) : null;
@@ -392,6 +441,16 @@ export class CProject {
   // -------------------------------------------------------------- calls
 
   private takes(f: CFunction, args: number) { return args >= f.min && args <= f.max; }
+  private visible(x: Fn, at: string) { return x.f.internal ? x.file === at || (isHeader(x.file) && this.seen(x.file, at)) : this.seen(x.file, at); }
+  /** Whether a name is a function's where a type can have it too: C lets the two share one, and `timer(3)` is then the call. */
+  private isFunction(name: { path: string[]; root: boolean }, at: Place): boolean {
+    this.reach(at.file);
+    for (const key of this.names(name.path, at, name.root)) {
+      if (this.functions.get(key)?.some((x) => !x.f.owner && this.visible(x, at.file))) return true;
+      if ([...this.classes.get(key) ?? [], ...this.aliases.get(key) ?? []].some((x) => this.seen(x.file, at.file))) return false;
+    }
+    return false;
+  }
   /** What was found, by function: each with its declarations, and its bodies (one per platform when it has several). */
   private distinct(list: readonly Fn[]): Fn[][] {
     const out = new Map<string, Fn[]>();
@@ -415,7 +474,7 @@ export class CProject {
       const on = this.value(e.to, at, pos);
       const all = this.everywhere(e.selector).filter((x) => x.f.owner);
       // `[button bake]`: what an SDK's class inherits from isn't in this repo, so a category here on any such class could have it.
-      const added = (meta: boolean) => all.filter((x) => x.f.onClass === meta && !x.f.owner!.startsWith('@') && (this.classes.get(x.f.owner!) ?? []).every((c) => !c.c.symbol));
+      const added = (meta: boolean) => all.filter((x) => x.f.onClass === meta && this.isOutside(x.f.owner!, x.file));
       if (on && !on.key) return { sure: [], maybe: added(on.meta) };
       if (!on) {
         const onClass = e.to.k === 'name' && /^[A-Z]/.test(e.to.path[0]!) && !this.local(at.scope, e.to.path[0]!, pos);
@@ -424,7 +483,7 @@ export class CProject {
       const own = this.members(on.key!, e.selector, at.file, (f) => f.onClass === on.meta);
       if (own.length) return { sure: own, maybe: [] };
       // `id<Baker>` can be anything that also has more.
-      return { sure: [], maybe: on.key!.startsWith('@') ? all.filter((x) => !x.f.onClass) : this.whole(on.key!) ? [] : added(on.meta) };
+      return { sure: [], maybe: on.key!.startsWith('@') ? all.filter((x) => !x.f.onClass) : this.whole(on.key!, at.file) ? [] : added(on.meta) };
     }
     const { fn, args } = e;
     const fit = (f: CFunction) => (e.more ? f.max >= args - 1 : this.takes(f, args));
@@ -436,25 +495,31 @@ export class CProject {
       const on = fn.arrow ? this.through(this.value(fn.of, at, pos)) : this.value(fn.of, at, pos);
       if (on?.key) {
         const own = this.members(on.key, fn.name, at.file);
-        if (own.length || this.whole(on.key)) return settle(own, fit);
+        if (own.length || this.whole(on.key, at.file)) return settle(own, fit);
       } else if (on) return nothing;
-      const could = this.everywhere(fn.name).filter((x) => x.f.owner && fit(x.f) && this.classSeen(x.f.owner, at.file));
+      const could = this.everywhere(fn.name).filter((x) => x.f.owner && fit(x.f) && this.classSeen(x, at.file));
       return { sure: [], maybe: could };
     }
     if (fn.k !== 'name') return nothing;
     const own = fn.path.at(-1)!;
+    /** Whether the class this is in could have a method of that name from a class elsewhere, which would be the one called. */
+    let hidden = false;
     if (fn.path.length === 1 && !fn.root) {
       if (this.local(at.scope, own, pos)) return nothing;
-      if (at.scope.owner && this.classes.has(at.scope.owner)) {
-        const mine = this.members(at.scope.owner, own, at.file);
+      const owner = at.scope.owner && this.classes.has(at.scope.owner) ? at.scope.owner : null;
+      const isObjc = !!owner && this.parts(owner, at.file).some((c) => c.c.objc); // whose methods aren't called this way
+      if (owner && !isObjc) {
+        const mine = this.members(owner, own, at.file);
         if (mine.length) return settle(mine, fit);
-        if (this.fieldOf(at.scope.owner, own, at.file) !== undefined) return nothing;
+        hidden = !this.whole(owner, at.file);
       }
+      if (owner && this.fieldOf(owner, own, at.file) !== undefined) return nothing;
     }
-    const visible = (x: Fn) => (x.f.internal ? x.file === at.file || (isHeader(x.file) && this.seen(x.file, at.file)) : this.seen(x.file, at.file));
+    const visible = (x: Fn) => this.visible(x, at.file);
+    const free = (list: Fn[]) => { const { sure, maybe } = settle(list, fit); return hidden ? { sure: [], maybe: [...sure, ...maybe] } : { sure, maybe }; };
     for (const key of this.names(fn.path, at, fn.root)) {
       const list = (this.functions.get(key) ?? []).filter(visible);
-      if (list.length) return settle(list, fit);
+      if (list.length) return free(list);
       if (fn.path.length > 1) { // `Oven::make()`, which it may inherit
         const cls = this.typed({ path: fn.path.slice(0, -1), args: [] }, at);
         const found = cls?.key ? this.members(cls.key, own, at.file) : [];
@@ -462,20 +527,25 @@ export class CProject {
       }
       const alias = this.aliases.get(key)?.find((a) => this.seen(a.file, at.file));
       const to = alias && this.names(alias.a.to.path, { file: alias.file, scope: alias.a.scope }).flatMap((k) => this.functions.get(k) ?? []).filter(visible);
-      if (to?.length) return settle(to, fit);
+      if (to?.length) return free(to);
     }
     // By its arguments' namespace, from a base class that is a template, or on a template's own parameter.
     const of = fn.path.at(-2);
-    const could = this.everywhere(own).filter((x) => fit(x.f) && !x.f.internal && (!of || this.generic(at.scope, of) || lastOf(x.f.owner ?? x.f.key.slice(0, -own.length - 2)) === of) && (x.f.owner ? (!!of || !!at.scope.owner) && this.classSeen(x.f.owner, at.file) : this.seen(x.file, at.file)));
+    const could = this.everywhere(own).filter((x) => fit(x.f) && !x.f.internal && (!of || this.generic(at.scope, of) || lastOf(x.f.owner ?? x.f.key.slice(0, -own.length - 2)) === of) && (x.f.owner ? (!!of || !!at.scope.owner) && this.classSeen(x, at.file) : this.seen(x.file, at.file)));
     return { sure: [], maybe: could };
   }
-  private classSeen(key: string, at: string) { return (this.classes.get(key) ?? []).some((c) => this.seen(c.file, at)) || !this.classes.has(key); }
+  /** Whether a method's class can be seen from a file. */
+  private classSeen(x: Fn, at: string) {
+    this.reach(x.file);
+    const all = this.classes.get(x.f.owner!);
+    return !all || (all.some((c) => this.seen(c.file, at)) && !this.another(x.f.owner!, x.file, at));
+  }
 
   /** The bodies a declaration can stand for: one, or one per platform when a repo has several. */
   bodies(e: Fn): Fn[] {
     if (e.f.hasBody) return [e];
     if (e.f.internal) return [];
-    const all = this.everywhere(e.f.name).filter((x) => x.f.hasBody && x.f.key === e.f.key && !x.f.internal);
+    const all = this.everywhere(e.f.name).filter((x) => x.f.hasBody && x.f.key === e.f.key && !x.f.internal && !(e.f.owner && this.another(e.f.owner, x.file, e.file)));
     const same = all.filter((x) => x.f.signature === e.f.signature);
     // The types may be written another way there; with as many parameters, and no other candidate, it is still the one.
     const fit = same.length || /^[-+]$/.test(e.f.signature) ? same : all.filter((x) => x.f.max === e.f.max);
@@ -487,10 +557,10 @@ export class CProject {
   private overriders(e: Fn): Fn[] {
     const { owner, name, signature } = e.f;
     if (!owner) return [];
-    const id = `${owner}\u0000${name}\u0000${signature}`;
+    const id = `${e.file}\u0000${owner}\u0000${name}\u0000${signature}`;
     let hit = this.overriding.get(id);
     if (!hit) {
-      const list = this.everywhere(name).filter((x) => x.f.hasBody && x.f.owner && x.f.owner !== owner && x.f.onClass === e.f.onClass && x.f.max === e.f.max && this.chain(x.f.owner, x.file).includes(owner));
+      const list = this.everywhere(name).filter((x) => x.f.hasBody && x.f.owner && x.f.owner !== owner && x.f.onClass === e.f.onClass && x.f.max === e.f.max && this.chain(x.f.owner, x.file).includes(owner) && !this.another(owner, x.file, e.file));
       this.overriding.set(id, (hit = list));
     }
     return hit;
@@ -500,20 +570,23 @@ export class CProject {
   private targets(site: CSite, file: string): { to: string; confidence: CallConfidence | 'maybe' }[] {
     const at: Place = { file, scope: site.scope };
     this.here = at;
+    this.worked.clear();
     const out: { to: string; confidence: CallConfidence | 'maybe' }[] = [];
     const idOf = (e: Fn) => `${e.file}#${e.f.symbol.name}`;
     const put = (list: readonly Fn[], sure: boolean) => {
       for (const found of this.distinct(list)) {
-        const e = found.find((x) => !x.f.hasBody) ?? found[0]!;
-        const seen = found.filter((x) => x.f.hasBody);
-        const bodies = seen.length ? seen : this.bodies(e);
+        const declared = found.filter((x) => !x.f.hasBody);
+        const e = declared[0] ?? found[0]!;
+        const all = declared.length ? this.bodies(e) : [];
+        const bodies = all.length ? all : found.filter((x) => x.f.hasBody);
         const one = sure && bodies.length === 1;
         for (const b of bodies) out.push({ to: idOf(b), confidence: one ? 'syntactic' : 'maybe' });
-        if (bodies.length !== 1 && !e.f.hasBody) out.push({ to: idOf(e), confidence: sure ? 'syntactic' : 'maybe' }); // declared here, written elsewhere
+        // Declared here, written elsewhere; or in two files, of which only one may be the one included.
+        if (bodies.length !== 1) for (const d of declared) out.push({ to: idOf(d), confidence: sure && declared.length === 1 ? 'syntactic' : 'maybe' });
         if (!e.f.virtual && !this.loaded.get(e.file)?.objc) continue;
         const runs = this.overriders(e);
         // With one class that has it, that one runs. A test may be running its own stand-in.
-        const only = sure && !bodies.length && e.f.virtual && runs.length === 1 && !TEST_FILE.test(file);
+        const only = sure && !bodies.length && e.f.virtual && runs.length === 1 && !TEST_FILE.test(file) && !this.followersInSwift(e.f).length;
         for (const r of runs) out.push({ to: idOf(r), confidence: only ? 'dispatch' : 'maybe' });
       }
     };
@@ -535,14 +608,14 @@ export class CProject {
       if (expr.k !== 'member') return out;
       const on = this.value(expr.of, at, site.at);
       if (!on?.key) return out;
-      const said = this.chain(on.key, file).flatMap((k) => this.classes.get(k) ?? []).find((c) => c.c.accessors.has(expr.name))?.c.accessors.get(expr.name);
+      const said = this.chain(on.key, file).flatMap((k) => this.parts(k, file)).find((c) => c.c.accessors.has(expr.name))?.c.accessors.get(expr.name);
       const name = said?.[site.what] ?? (site.what === 'read' ? expr.name : `set${expr.name[0]!.toUpperCase()}${expr.name.slice(1)}:`);
       put(this.members(on.key, name, file, (f) => f.onClass === on.meta), true);
       return out;
     }
     if (expr.k !== 'call' && expr.k !== 'message') return out;
     // Making an object reaches its class, and the constructor that runs.
-    const type = expr.k !== 'call' ? null : expr.fn.k === 'typed' ? expr.fn.type : expr.fn.k === 'name' && !this.local(at.scope, expr.fn.path[0]!, site.at) ? { path: expr.fn.path, args: [] } : null;
+    const type = expr.k !== 'call' ? null : expr.fn.k === 'typed' ? expr.fn.type : expr.fn.k === 'name' && !this.local(at.scope, expr.fn.path[0]!, site.at) && !(site.what === 'call' && this.isFunction(expr.fn, at)) ? { path: expr.fn.path, args: [] } : null;
     if (type && expr.k === 'call') {
       let made = this.typed(type, at);
       if (!made?.key && site.what === 'make' && site.scope.owner && expr.fn.k === 'name') { // `till_(3)` in a constructor
@@ -550,9 +623,9 @@ export class CProject {
         if (made?.type.far) return out;
       }
       if (made?.key) {
-        const all = (this.classes.get(made.key) ?? []).filter((c) => c.c.symbol && this.seen(c.file, file));
+        const all = this.parts(made.key, file).filter((c) => c.c.symbol && this.seen(c.file, file));
         for (const c of all) out.push({ to: `${c.file}#${c.c.symbol!.name}`, confidence: all.length === 1 ? 'syntactic' : 'maybe' });
-        const makers = (this.functions.get(`${made.key}::${lastOf(`::${made.key}`)}`) ?? []).filter((x) => this.takes(x.f, expr.args));
+        const makers = (this.functions.get(`${made.key}::${lastOf(`::${made.key}`)}`) ?? []).filter((x) => this.takes(x.f, expr.args) && !this.another(made.key!, x.file, file));
         put(makers, this.distinct(makers).length === 1);
         return out;
       }
@@ -560,7 +633,7 @@ export class CProject {
     }
     if (expr.k === 'message' && /^(?:alloc|allocWithZone:|new)$/.test(expr.selector)) { // `[[Till alloc] init]` makes a `Till`
       const made = this.value(expr.to, at, site.at);
-      const all = made?.key && made.meta ? (this.classes.get(made.key) ?? []).filter((c) => c.c.symbol && c.c.kind === 'class') : [];
+      const all = made?.key && made.meta ? this.parts(made.key, file).filter((c) => c.c.symbol && c.c.kind === 'class') : [];
       const cls = all.find((c) => !isHeader(c.file)) ?? all[0];
       if (cls) out.push({ to: `${cls.file}#${cls.c.symbol!.name}`, confidence: 'syntactic' });
     }
@@ -584,11 +657,16 @@ export class CProject {
     return on && { name: on.name, meta: e.selector === 'class' || (e.selector === 'self' && on.meta) };
   }
 
+  /** What runs in Swift when a method is called on a subclass written there, or on a follower of its protocol. */
+  private followersInSwift(f: CFunction): string[] {
+    return (f.owner && this.sources.swift?.()?.overriding(selectorOf(f), f.owner.replace(/^@/, ''), f.onClass)) || [];
+  }
+
   /** What a message could reach in Swift: a class written there, or a subclass or delegate of what is written here. */
   private inSwift(e: CExpr & { k: 'message' }, sure: readonly Fn[], at: Place, pos: number): string[] {
     const swift = this.sources.swift?.();
     if (!swift) return [];
-    if (sure.length) return sure.flatMap(({ f }) => (f.owner ? swift.overriding(selectorOf(f), f.owner.replace(/^@/, ''), f.onClass) : []));
+    if (sure.length) return sure.flatMap(({ f }) => this.followersInSwift(f));
     const on = this.receiver(e.to, at, pos);
     if (on?.meta && /^(?:alloc|new)$/.test(e.selector)) return swift.classNamed(on.name);
     if (!on && e.to.k === 'super') return [];
@@ -623,7 +701,7 @@ export class CProject {
     const own = new Set(on.flatMap((n) => [n, `@${n}`]).filter((k) => this.classes.has(k)).flatMap((k) => this.chain(k, '')));
     const mine = fit.filter((x) => own.has(x.f.owner!));
     // On an SDK's class, or one that inherits from it: a category here could be on any of those.
-    return this.ids(mine.length ? mine : fit.filter((x) => !x.f.owner!.startsWith('@') && (this.classes.get(x.f.owner!) ?? []).every((c) => !c.c.symbol)));
+    return this.ids(mine.length ? mine : fit.filter((x) => this.isOutside(x.f.owner!, x.file)));
   }
 
   /** What making one of these classes in Swift, `Till(float: 3)`, could reach: the class, and what makes it. */
@@ -659,7 +737,7 @@ export class CProject {
   link(file: string, own: CFile, facts: FileFacts) {
     const imports = new Set<string>();
     for (const i of own.includes) {
-      const to = this.include(file, i.path, i.angled);
+      const to = this.including(file, i.path, i.angled)[0];
       if (to !== file) imports.add(to ?? `vendor:${i.path.split('/')[0]!.replace(/\.h$/, '')}`);
     }
     for (const m of own.modules) imports.add(`vendor:${m}`);

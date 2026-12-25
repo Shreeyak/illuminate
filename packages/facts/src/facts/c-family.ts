@@ -92,6 +92,8 @@ export type CClass = {
   key: string;
   symbol: CSymbol | null;
   kind: 'class' | 'protocol';
+  /** Objective-C's: there is one of its name in the whole program, with parts in any file. */
+  objc: boolean;
   bases: CType[];
   fields: Map<string, CType | null>;
   /** The methods that read and set an Objective-C property, when they aren't called what they usually are. */
@@ -494,7 +496,7 @@ class Reader {
     const symbol = path.length ? this.symbol(outer, names.join('.'), 'class', at.parent, body.s, !at.internal) : null;
     const key = [...at.scope.path, ...path];
     const scope = this.scope(at.scope, { path: key, owner: path.length ? key.join('::') : at.scope.owner });
-    const cls: CClass = { key: key.join('::'), symbol, kind: 'class', bases: [], fields: path.length ? new Map() : at.cls?.fields ?? new Map(), accessors: new Map(), scope: at.scope };
+    const cls: CClass = { key: key.join('::'), symbol, kind: 'class', objc: false, bases: [], fields: path.length ? new Map() : at.cls?.fields ?? new Map(), accessors: new Map(), scope: at.scope };
     for (const c of kid(n, 'base_class_clause')?.c ?? []) { const type = TYPE_NODES.has(c.t) ? this.type(c) : null; if (type) cls.bases.push(type); }
     if (path.length) this.out.classes.push(cls);
     this.decls(body.c, { scope, names, parent: symbol ?? at.parent, internal: at.internal, cls });
@@ -595,7 +597,7 @@ class Reader {
       const key = protocol ? `@${c.name}` : c.name;
       const scope = this.scope(root, { owner: key });
       const cls: CClass = {
-        key, symbol: c.category === null && parent?.start === c.start ? parent : null, kind: protocol ? 'protocol' : 'class', fields: new Map(), accessors: new Map(), scope: root,
+        key, symbol: c.category === null && parent?.start === c.start ? parent : null, kind: protocol ? 'protocol' : 'class', objc: true, fields: new Map(), accessors: new Map(), scope: root,
         bases: [...(c.superclass ? [{ path: [c.superclass], args: [] }] : []), ...c.protocols.map((p) => ({ path: ['id'], args: [{ path: [p], args: [] }] }))],
       };
       this.out.classes.push(cls);

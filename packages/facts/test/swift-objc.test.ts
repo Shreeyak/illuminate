@@ -100,6 +100,20 @@ describe('calls between Swift and Objective-C or C', () => {
     expect(maybeFrom('Till.m', 'Till.ring:times:')).toEqual(['Counter.swift#Counter.till(_:didRing:)']);
     expect(maybeFrom('Till.m', 'Till.elsewhere')).toEqual([]);
   });
+
+  it('doesn\'t settle on the one Objective-C class that follows a protocol when a Swift one does too', () => {
+    const files: Record<string, string> = {
+      'Till.m': '@protocol TillDelegate\n- (void)tillDidRing;\n@end\n@interface Till : NSObject\n@property (weak) id<TillDelegate> delegate;\n@end\n@implementation Till\n- (void)ring { [self.delegate tillDidRing]; }\n@end\n',
+      'Shop.m': '@interface Shop : NSObject <TillDelegate>\n@end\n@implementation Shop\n- (void)tillDidRing {}\n@end\n',
+    };
+    const found = () => {
+      const { facts } = extractTreeSitter('Till.m', files['Till.m']!, { files: () => Object.keys(files), read: (p) => files[p] ?? null });
+      return [facts.calls.map((c) => `${c.to} ${c.confidence}`), (facts.maybe ?? []).map((c) => c.to)];
+    };
+    expect(found()).toEqual([['Till.m#TillDelegate.tillDidRing syntactic', 'Shop.m#Shop.tillDidRing dispatch'], []]);
+    files['Cafe.swift'] = 'class Cafe: NSObject, TillDelegate {\n  func tillDidRing() {}\n}\n';
+    expect(found()).toEqual([['Till.m#TillDelegate.tillDidRing syntactic'], ['Shop.m#Shop.tillDidRing', 'Cafe.swift#Cafe.tillDidRing']]);
+  });
 });
 
 describe('a selector and its name in Swift', () => {

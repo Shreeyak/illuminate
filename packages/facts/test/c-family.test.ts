@@ -140,11 +140,96 @@ template <typename T> void f(T t) { t.wash(); }
     expect(factsOf(files).facts.imports.map((i) => i.to)).toEqual(['app/src/scale.h', 'vendor:string', 'app/include/core/util.h']);
   });
 
+  it('settles on neither of two files an include could as well mean', () => {
+    const files = {
+      'src/main.c': '#include "util.h"\nvoid go(void) { warm(3); heat(3); }\n',
+      'liba/util.h': 'void warm(int n);\nstatic inline void heat(int n) {}\n', 'liba/util.c': '#include "util.h"\nvoid warm(int n) {}\n',
+      'libb/util.h': 'void warm(int n);\nstatic inline void heat(int n) {}\n', 'libb/util.c': '#include "util.h"\nvoid warm(int n) {}\n',
+    };
+    const f = factsOf(files).facts;
+    expect(callsFrom(f, 'go')).toEqual([]);
+    expect(maybeFrom(f, 'go').sort()).toEqual(['liba/util.c#warm', 'liba/util.h#heat', 'liba/util.h#warm', 'libb/util.c#warm', 'libb/util.h#heat', 'libb/util.h#warm']);
+  });
+
   it('leaves a call to code written once per platform at its declaration', () => {
     const files = { 'a.c': '#include "clock.h"\nint a(void) { return tick(); }\n', 'clock.h': 'int tick(void);\n', 'mac.c': '#include "clock.h"\nint tick(void) { return 1; }\n', 'win.c': '#include "clock.h"\nint tick(void) { return 2; }\n' };
     const f = factsOf(files).facts;
     expect(callsFrom(f, 'a')).toEqual(['clock.h#tick']);
     expect(maybeFrom(f, 'a')).toEqual(['mac.c#tick', 'win.c#tick']);
+    // A method's too, whichever of them was read before.
+    const clock = { 'a.cc': '#include "clock.h"\nint a(Clock &c) { return c.tick(); }\n', 'clock.h': 'struct Clock { int tick(); };\n', 'mac.cc': '#include "clock.h"\nint Clock::tick() { return 1; }\n', 'win.cc': '#include "clock.h"\nint Clock::tick() { return 2; }\n' };
+    const host = { files: () => Object.keys(clock), read: (p: string) => clock[p as keyof typeof clock] ?? null };
+    extractTreeSitter('mac.cc', clock['mac.cc'], host);
+    const m = extractTreeSitter('a.cc', clock['a.cc'], host).facts;
+    expect([callsFrom(m, 'a'), maybeFrom(m, 'a')]).toEqual([['clock.h#Clock.tick'], ['mac.cc#Clock.tick', 'win.cc#Clock.tick']]);
+  });
+
+  it('follows a name declared from itself to what had it before, as in a loop over a loaf\'s slices called `loaf`', () => {
+    const f = factsOf({ 'a.cc': `struct Slice { void eat() {} };
+struct Loaf { std::vector<Slice> slices(); Loaf next(); };
+void loop(Loaf loaf) { for (auto& loaf : loaf.slices()) loaf.eat(); }
+void again(Loaf loaf) { { auto loaf = loaf.next(); loaf.slices(); } }
+void never() { auto loaf = loaf.next(); loaf.slices(); }
+` }).facts;
+    expect(callsFrom(f, 'loop')).toEqual(['#Loaf.slices', '#Slice.eat']);
+    expect(callsFrom(f, 'again')).toEqual(['#Loaf.next', '#Loaf.slices']);
+    expect(callsFrom(f, 'never')).toEqual([]);
+  });
+
+  it('follows a long chain of calls, and values made one from another, in no time', () => {
+    const files = {
+      'a.cc': `struct Order { Order& add(int loaf) { return *this; } void send() {} };
+void chain(Order o) { o${'.add(1)'.repeat(60)}.send(); }
+void steps(Order o0) {
+${Array.from({ length: 60 }, (_, i) => `  auto o${i + 1} = o${i}.add(1);\n`).join('')}  o60.send();
+}
+void unknown(Mystery o) { o${'.add(1)'.repeat(60)}.send(); }
+void most(Order o0) {
+${Array.from({ length: 5000 }, (_, i) => `  auto o${i + 1} = o${i}.add(1);\n`).join('')}}
+`,
+    };
+    const started = Date.now();
+    const f = factsOf(files).facts;
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(callsFrom(f, 'chain')).toEqual(['#Order.send', '#Order.add']);
+    expect(callsFrom(f, 'steps')).toEqual(['#Order.add', '#Order.send']);
+    expect(callsFrom(f, 'unknown')).toEqual([]);
+  });
+
+  it('keeps apart classes of one name that two files each have for themselves', () => {
+    const oven = '#pragma once\nstruct Oven { virtual void Bake(); int racks; };\n';
+    const files = {
+      'a.cc': '#include "oven.h"\nstruct FakeOven : Oven { Pan pan; };\nvoid a() { FakeOven f; f.Bake(); f.pan.wash(); }\n',
+      'b.cc': '#include "oven.h"\nstruct Pan { void wash() {} };\nstruct FakeOven : Oven { void Bake() override {} Pan pan; };\nvoid b() { FakeOven f; f.Bake(); }\n',
+      'c.cc': '#include "c/fake.h"\nvoid c() { FakeOven f; f.Bake(); }\n', 'c/fake.h': '#include "../oven.h"\nstruct FakeOven : Oven {};\n',
+      'd/fake.h': '#include "../oven.h"\nstruct FakeOven : Oven { void Bake() override; };\n', 'd/fake.cc': '#include "fake.h"\nvoid FakeOven::Bake() {}\n',
+      'oven.h': oven, 'oven.cc': '#include "oven.h"\nvoid Oven::Bake() {}\n',
+    };
+    // Whatever was read before.
+    const host = { files: () => Object.keys(files), read: (p: string) => files[p as keyof typeof files] ?? null };
+    for (const order of [Object.keys(files), Object.keys(files).reverse()]) {
+      const all = Object.fromEntries(order.map((p) => [p, extractTreeSitter(p, files[p as keyof typeof files], host).facts]));
+      expect(callsFrom(all['a.cc']!, 'a')).toEqual(['#FakeOven', 'oven.cc#Oven.Bake']);
+      expect(callsFrom(all['b.cc']!, 'b')).toEqual(['#FakeOven', '#FakeOven.Bake']);
+      expect(callsFrom(all['c.cc']!, 'c')).toEqual(['c/fake.h#FakeOven', 'oven.cc#Oven.Bake']);
+      expect(all['d/fake.h']!.symbols.find((s) => s.name === 'FakeOven.Bake')!.body).toBe('d/fake.cc#FakeOven.Bake');
+    }
+  });
+
+  it('tells a function from a struct of the same name', () => {
+    const f = factsOf({ 'a.c': 'struct timer { int at; };\nint timer(int at) { return at; }\nint go(void) { struct timer t; return timer(3); }\n' }).facts;
+    expect(callsFrom(f, 'go')).toEqual(['#timer', '#timer(int)']);
+    expect(callsFrom(factsOf({ 'a.c': 'struct timer { int at; };\nint timer(int at) { return at; }\nint go(void) { return timer(3); }\n' }).facts, 'go')).toEqual(['#timer(int)']);
+  });
+
+  it('doesn\'t settle on a function where the class may have taken on a method of that name from elsewhere', () => {
+    const files = { 'a.cc': 'void update() {}\nstruct Shelf { void tidy() { update(); } };\nstruct Shop : public QWidget { void open() { update(); ::update(); } void close() { update(); } };\n' };
+    const f = factsOf(files).facts;
+    expect(callsFrom(f, 'Shelf.tidy')).toEqual(['#update']);
+    expect(callsFrom(f, 'Shop.open')).toEqual(['#update']);
+    expect([callsFrom(f, 'Shop.close'), maybeFrom(f, 'Shop.close')]).toEqual([[], ['#update']]);
+    // In Objective-C a method is never called that way.
+    expect(callsFrom(factsOf({ 'a.m': 'static int total(void) { return 1; }\n@implementation Till : NSObject\n- (int)total { return total(); }\n@end\n' }).facts, 'Till.total')).toEqual(['#total']);
   });
 });
 
