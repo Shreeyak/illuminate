@@ -127,6 +127,12 @@ function copyTree(tree: Tree): N {
       } while (cur.gotoNextSibling());
       cur.gotoParent();
     }
+    // After `let tray = `, the grammar reads `load(rye) { … }` as a call of what `load(rye)` returns. It is one call.
+    const [inner, closures] = n.c;
+    if (n.t === 'call_expression' && inner?.t === 'call_expression' && closures?.t === 'call_suffix' && !kid(closures, 'value_arguments')) {
+      const suffix = kid(inner, 'call_suffix');
+      if (suffix && !kid(suffix, 'lambda_literal')) n.c = [...inner.c.filter((c) => c !== suffix), { ...suffix, e: closures.e, c: [...suffix.c, ...closures.c] }];
+    }
     return n;
   };
   try {
@@ -158,6 +164,8 @@ const field = (n: N, f: string) => n.c.find((c) => c.f === f);
 
 const TYPE_NODES = new Set(['user_type', 'optional_type', 'array_type', 'dictionary_type', 'tuple_type', 'existential_type', 'opaque_type', 'function_type', 'protocol_composition_type', 'metatype']);
 const OTHER: Expr = { k: 'other' };
+/** Code inside a function whose `return` isn't that function's. */
+const OWN_RETURN = new Set(['lambda_literal', 'function_declaration', 'class_declaration', 'computed_property', 'computed_setter', 'willset_didset_block']);
 /** Collection methods whose closure is handed the collection's items first. */
 const PER_ITEM = new Set(['forEach', 'map', 'compactMap', 'flatMap', 'filter', 'first', 'last', 'contains', 'allSatisfy', 'firstIndex', 'removeAll', 'sorted', 'min', 'max']);
 /** Members of a collection that are one of its items. */
@@ -166,6 +174,9 @@ const COLLECTIONS = new Set(['Array', 'Set', 'ContiguousArray', 'ArraySlice', 'A
 
 class Reader {
   readonly out: SwiftFile = { parsed: true, imports: [], symbols: [], types: [], members: [], sites: [], strings: [], main: null, topLevelCode: false };
+
+  /** Values whose type is written out beside them, which is what a bare `.init(…)` there makes one of. */
+  private readonly expected = new Map<N, TypeRef>();
 
   constructor(private readonly src: string) {}
 
@@ -369,8 +380,24 @@ class Reader {
         params, type: returns, init: null, scope: inner, computed: false, hasBody: !!body,
       });
     }
-    for (const c of n.c) if (c.f === 'default_value') this.code(c, symbol, inner);
-    if (body) this.code(body, symbol, inner);
+    n.c.forEach((c, i) => {
+      if (c.f !== 'default_value') return;
+      this.expect(c, this.type(n.c.slice(0, i).findLast((x) => x.t === 'parameter')?.c.find((x) => TYPE_NODES.has(x.t))));
+      this.code(c, symbol, inner);
+    });
+    if (body) { this.returning(body, returns); this.code(body, symbol, inner); }
+  }
+
+  private expect(value: N | undefined, type: TypeRef | null) { if (value && type) this.expected.set(value, type); }
+  /** What a function or computed property gives back is of its type: each `return`, or its one expression. */
+  private returning(body: N, type: TypeRef | null) {
+    const only = kid(kid(body, 'computed_getter') ?? body, 'statements')?.c;
+    if (only?.length === 1) this.expect(only[0], type);
+    const visit = (n: N) => {
+      if (n.t === 'control_transfer_statement' && this.src.startsWith('return', n.s)) this.expect(field(n, 'result'), type);
+      else if (!OWN_RETURN.has(n.t)) n.c.forEach(visit);
+    };
+    body.c.forEach(visit);
   }
 
   /** `let a = 1, b: Int` as its parts: each pattern with its type, value and accessors. */
@@ -403,8 +430,9 @@ class Reader {
         name, what: 'prop', symbol, owner: scope.owner, isStatic: this.hasModifier(n, /^(?:static|class)$/), access, params: null,
         type: b.type ?? (environment ? { path: environment.split('.') } : null), init: b.value ? this.expr(b.value) : null, scope, computed, hasBody: computed,
       });
+      this.expect(b.value, b.type);
       if (b.value) this.code(b.value, symbol, inner);
-      if (b.block) this.code(b.block, symbol, inner);
+      if (b.block) { if (computed) this.returning(b.block, b.type); this.code(b.block, symbol, inner); }
     }
   }
 
@@ -433,8 +461,9 @@ class Reader {
       case 'property_declaration': {
         const parts = this.bindings(n);
         for (const b of parts) {
+          this.expect(b.value, b.type);
           if (b.value) this.code(b.value, from, scope);
-          if (b.block) this.code(b.block, from, this.scope(scope));
+          if (b.block) { if (b.block.f === 'computed_value') this.returning(b.block, b.type); this.code(b.block, from, this.scope(scope)); }
           const id = b.pattern.c.find((c) => c.f === 'bound_identifier');
           if (id) this.bind(scope, this.name(id), n.e, { type: b.type, init: b.value ? this.expr(b.value) : null });
           else this.bindPattern(scope, b.pattern, n.e);
@@ -478,6 +507,8 @@ class Reader {
       case 'lambda_literal': return this.closure(n, from, scope, null);
       case 'call_expression': case 'constructor_expression': {
         const expr = this.expr(n);
+        const type = this.expected.get(n);
+        if (type && expr.k === 'call' && expr.fn.k === 'member' && !expr.fn.of && expr.fn.name === 'init') expr.fn = { k: 'typed', type };
         if (expr.k === 'call') this.site(n, expr, from, scope, false);
         const suffix = kid(n, n.t === 'call_expression' ? 'call_suffix' : 'constructor_suffix');
         // What is called is this call; only what it is called on can hold more calls.

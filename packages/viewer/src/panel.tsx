@@ -510,6 +510,7 @@ export function Selected({ mapId, map, report, ids, area, onClose, extra }: { ma
           Searched {gapCheck.searched ?? '?'} {gapCheck.searched === 1 ? 'file' : 'files'}{gap.search.paths ? <> in <code>{gap.search.paths.join(', ')}</code></> : ' (the whole repo)'} for <code>{gap.search.pattern}</code>: {gapCheck.found} {gapCheck.found === 1 ? 'match' : 'matches'}.
         </p>
       )}
+      {c && 'proof' in c && c.proof === 'name' && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.</p>}
       {c && c.status === 'unconfirmed' && <div className="warn small">Couldn't confirm against the code: {c.reasons.join('; ')}</div>}
       {evidence.length > 0 && (
         <div className="basis">

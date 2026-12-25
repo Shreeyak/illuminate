@@ -3,7 +3,7 @@
 // module (a Swift package's target, an XcodeGen target, or an app's folder), and a method by the type it is called on,
 // worked out from what the code spells out (an annotation, `let oven = Oven()`, a function's return type). When the
 // type can't be told, or more than one declaration fits the call's argument labels, there is no link: a wrong arrow is
-// worse than a missing one.
+// worse than a missing one. What such a call could reach is kept apart (`maybe`), for the checker.
 import type { CallConfidence, FileFacts } from '../contracts/facts';
 import { parse as parseYaml } from 'yaml';
 import { matchesAny } from '../glob';
@@ -26,6 +26,8 @@ type Loaded = {
   files: Map<string, SwiftFile>;
   types: Map<string, TypeEntry[]>;
   globals: Map<string, Entry[]>;
+  /** What types declare, by name alone: for a call whose type can't be told. */
+  named: Map<string, Entry[]>;
   members: Map<string, Map<string, Entry[]>> | null;
   supers: Map<string, { ref: TypeRef; file: string; scope: Scope }[]> | null;
 };
@@ -155,7 +157,7 @@ export class SwiftProject {
   private load(module: Module): Loaded {
     const hit = this.loaded.get(module.id);
     if (hit) return hit;
-    const out: Loaded = { files: new Map(), types: new Map(), globals: new Map(), members: null, supers: null };
+    const out: Loaded = { files: new Map(), types: new Map(), globals: new Map(), named: new Map(), members: null, supers: null };
     this.loaded.set(module.id, out);
     this.sources.preload?.(module.files);
     for (const file of module.files) {
@@ -164,7 +166,7 @@ export class SwiftProject {
       const f = readSwift(text, this.parser);
       out.files.set(file, f);
       for (const decl of f.types) if (decl.kind !== 'extension') add(out.types, decl.path, { file, decl });
-      for (const m of f.members) if (m.owner === null) add(out.globals, m.name, { file, m });
+      for (const m of f.members) add(m.owner === null ? out.globals : out.named, m.name, { file, m });
     }
     return out;
   }
@@ -422,10 +424,13 @@ export class SwiftProject {
 
   // -------------------------------------------------------------- calls
 
-  private one(list: Entry[], args: Args, on: string | null): Entry | null {
+  private fitting(list: Entry[], args: Args): Entry[] {
     // `loaves.first { … }` isn't this repo's `first(matching: Loaf)`: something has to take the closure.
     const takesClosure = (e: Entry) => e.m.params!.some((p) => !p.type || (this.resolve(p.type, { file: e.file, scope: e.m.scope }) ?? '|').startsWith('|'));
-    let fit = list.filter((e) => e.m.params && fits(e.m.params, args) && (!args.trailing.length || takesClosure(e)));
+    return list.filter((e) => e.m.params && fits(e.m.params, args) && (!args.trailing.length || takesClosure(e)));
+  }
+  private one(list: Entry[], args: Args, on: string | null): Entry | null {
+    let fit = this.fitting(list, args);
     if (fit.length > 1) {
       // A protocol's requirement and its default: called on the protocol it is the first, on a type that has none of its own the second.
       const onProtocol = !!on && this.typeAt(on)?.entry.decl.kind === 'protocol';
@@ -495,10 +500,57 @@ export class SwiftProject {
     return list;
   }
 
-  /** `<file>#<symbol>` for everything a call or property read reaches. */
-  private targets(site: Site, file: string): { to: string; confidence: CallConfidence }[] {
+  /** Members of whatever type, by name, that `file` can use. */
+  private named(name: string, file: string, want: (m: Member) => boolean): Entry[] {
+    const own = this.of(file).flatMap((m) => this.load(m).named.get(name) ?? []).filter((e) => e.m.access !== 'private' || e.file === file);
+    const imported = this.imports(file).flatMap(({ module, testable }) =>
+      (this.load(module).named.get(name) ?? []).filter((e) => e.m.access === 'public' || (testable && e.m.access !== 'private')));
+    return [...new Set([...own, ...imported])].filter((e) => want(e.m));
+  }
+
+  /** Whether a member is in an extension of a type this repo doesn't have. */
+  private ofSdk(e: Entry): boolean {
+    let top: Scope = e.m.scope;
+    while (top.parent) top = top.parent;
+    return !!e.m.owner && !!this.resolve({ path: e.m.owner.split('.') }, { file: e.file, scope: top })?.startsWith('|');
+  }
+
+  /**
+   * What a call that has no link could reach: what has its name and takes its arguments, on the type it is made on when
+   * that is known. Nothing when it goes elsewhere: a closure in a variable, a type of another package.
+   */
+  private maybes(fn: Expr, args: Args, at: Place, pos: number): Entry[] {
+    const isFunc = (m: Member) => m.what === 'func';
+    if (fn.k === 'id') {
+      if (this.local(at.scope, fn.name, pos)) return [];
+      for (const id of this.owners(at)) {
+        const all = this.members(id, fn.name, at.file, (m) => m.what !== 'init');
+        if (!all.every((e) => isFunc(e.m))) return [];
+        const fit = this.fitting(all, args);
+        if (fit.length) return fit;
+      }
+      return this.fitting(this.globals(fn.name, at.file, isFunc), args);
+    }
+    if (fn.k !== 'member') return [];
+    const on = fn.of && this.value(fn.of, at, pos);
+    if (on) {
+      if (fn.name === 'init') return this.fitting(this.members(on.id, 'init', at.file, (m) => m.what === 'init'), args);
+      const either = fn.of!.k === 'self' || fn.of!.k === 'super';
+      const want = (m: Member) => isFunc(m) && (either || m.isStatic === on.meta);
+      const own = this.members(on.id, fn.name, at.file, want);
+      if (own.length || !on.id.startsWith('|')) return this.fitting(own, args);
+      // `Text("Rye").boxed()`: what an SDK type conforms to isn't in this repo, so any SDK type extended here could be it.
+      return this.fitting(this.named(fn.name, at.file, want).filter((e) => this.ofSdk(e)), args);
+    }
+    // `.make()` is a static function of whatever type is expected there. An `init` here could be any type's.
+    return this.fitting(this.named(fn.name, at.file, (m) => isFunc(m) && (!!fn.of || m.isStatic)), args);
+  }
+
+  /** `<file>#<symbol>` for everything a call or property read reaches, or (`maybe`) a call could reach when that can't be told. */
+  private targets(site: Site, file: string): { to: string; confidence: CallConfidence | 'maybe' }[] {
     const at: Place = { file, scope: site.scope };
     const idOf = (e: Entry) => `${e.file}#${e.m.symbol.name}`;
+    const maybe = (list: Entry[]) => list.map((e) => ({ to: idOf(e), confidence: 'maybe' as const }));
     if (site.read) {
       let found: Found | null = null;
       if (site.expr.k === 'id') found = this.bareProperty(site.expr.name, at);
@@ -517,18 +569,21 @@ export class SwiftProject {
       if (l) return l.local.fn ? [{ to: `${file}#${l.local.fn.name}`, confidence: 'syntactic' }] : [];
     }
     const hit = this.callee(fn, args, at, site.at, 0);
-    const out: { to: string; confidence: CallConfidence }[] = [];
+    const out: { to: string; confidence: CallConfidence | 'maybe' }[] = [];
     const type = hit?.constructs ? this.typeAt(hit.constructs, file) : null;
     if (type) out.push({ to: `${type.entry.file}#${type.entry.decl.symbol.name}`, confidence: 'syntactic' });
-    if (hit?.found) {
+    if (!hit?.found) {
+      const inits = hit?.constructs && this.fitting(this.members(hit.constructs, 'init', file, (m) => m.what === 'init'), args);
+      out.push(...maybe(inits || this.maybes(fn, args, at, site.at)));
+    } else {
       const { entry } = hit.found;
       out.push({ to: idOf(entry), confidence: 'syntactic' });
       // A protocol's requirement is run by whatever conforms: with one such type in the app, by that one. A test
       // may be running its own stand-in, so its calls stop at the protocol.
-      if (!TEST_DIR.test(file) && !entry.m.hasBody && entry.m.owner && hit.found.on && this.typeAt(hit.found.on)?.entry.decl.kind === 'protocol') {
-        const types = this.conformers(hit.found.on);
-        const impl = types.length === 1 ? this.one(this.membersFrom(types[0]!, entry.m.name), args, types[0]!) : null;
-        if (impl) out.push({ to: idOf(impl), confidence: 'dispatch' });
+      if (!entry.m.hasBody && entry.m.owner && hit.found.on && this.typeAt(hit.found.on)?.entry.decl.kind === 'protocol') {
+        const impls = this.conformers(hit.found.on).flatMap((t) => this.one(this.membersFrom(t, entry.m.name), args, t) ?? []);
+        if (impls.length === 1 && !TEST_DIR.test(file) && this.conformers(hit.found.on).length === 1) out.push({ to: idOf(impls[0]!), confidence: 'dispatch' });
+        else out.push(...maybe(impls));
       }
     }
     return out;
@@ -550,16 +605,20 @@ export class SwiftProject {
     }
     facts.imports = [...imports].map((to) => ({ to, typeOnly: false }));
     const calls = new Map<string, FileFacts['calls'][number]>();
+    const maybe = new Map<string, { from: string; to: string }>();
     for (const site of own.sites) {
       const from = site.from ? `${file}#${site.from.name}` : file;
       for (const { to, confidence } of this.targets(site, file)) {
         if (to === from) continue;
         const key = `${from}\u0000${to}`;
+        if (confidence === 'maybe') { maybe.set(key, { from, to }); continue; }
         const prev = calls.get(key);
         if (prev) prev.count++;
         else calls.set(key, { from, to, confidence, count: 1 });
       }
     }
     facts.calls = [...calls.values()];
+    const unsure = [...maybe].flatMap(([key, m]) => (calls.has(key) ? [] : [m]));
+    if (unsure.length) facts.maybe = unsure;
   }
 }

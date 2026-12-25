@@ -47,6 +47,11 @@ export type FileFacts = {
   tables?: { name: string; columns: string[] }[];
   symbols: SymbolFact[];
   calls: CallFact[];
+  /**
+   * What a call could reach when the code doesn't say which: each has the call's name and takes its arguments. Never a
+   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift only.
+   */
+  maybe?: { from: string; to: string }[];
   routes: RouteFact[];
   entries: EntryFact[];
 };

@@ -86,6 +86,29 @@ describe('a map of a change to Swift code', () => {
     expect(kinds(r.edges)).toEqual({ e: 'added', same: null });
   });
 
+  it('goes by the cited line when only one version says what a call reaches', () => {
+    const [vague, clear] = ['        lookup("rack").wipe()\n', '        let rack: Rack = lookup("rack")\n        rack.wipe()\n'];
+    const at = (was: string, now: string, cite: string, extra: Record<string, unknown> = {}) => {
+      const dir = bakery();
+      const put = (from: string, to: string) => edit(dir, KITCHEN, (t) => t.replace(from, to));
+      put('        maker()\n', `        maker()\n${was}`);
+      git(dir, 'commit', '-qam', 'before');
+      const cited = arrow(dir, 'e', 'unsure', 'wipe', KITCHEN, cite);
+      put(was, now);
+      const nodes = [box(dir, 'unsure', `${KITCHEN}#Kitchen.unsure`, 'func unsure('), box(dir, 'wipe', `${HEAT}#Rack.wipe`, 'func wipe()')];
+      return check(mapOf(nodes, { since: 'HEAD', edges: [{ ...(extra.removed ? cited : arrow(dir, 'e', 'unsure', 'wipe', KITCHEN, cite)), ...extra }] }), dir).edges.e!;
+    };
+    // The call was there all along, and what it is made on got a type (or lost it).
+    expect(at(vague, `        let tray: Rack = shelf()\n        tray.turn()\n${vague}`, 'lookup("rack").wipe()')).toMatchObject({ status: 'confirmed', proof: 'name' });
+    expect(at(vague, `${vague}        let tray: Rack = shelf()\n        tray.wipe()\n`, 'lookup("rack").wipe()').change).toBeUndefined();
+    expect(at(clear, clear.replace(': Rack', ''), 'rack.wipe()')).toMatchObject({ status: 'confirmed', proof: 'name' });
+    expect(at(clear, clear.replace(': Rack', ''), 'rack.wipe()').change).toBeUndefined();
+    // So it hasn't gone, either. One whose line has gone has.
+    expect(at(clear, clear.replace(': Rack', ''), 'rack.wipe()', { removed: true })).toMatchObject({ status: 'unconfirmed', reasons: ['it is still in the code, so it wasn\'t removed (drop `removed`)'] });
+    expect(at(vague, '        maker()\n', 'lookup("rack").wipe()', { removed: true })).toMatchObject({ status: 'confirmed', change: { kind: 'removed' } });
+    expect(at('        maker()\n', vague, 'lookup("rack").wipe()')).toMatchObject({ status: 'confirmed', change: { kind: 'added' } });
+  });
+
   it('keeps overloads apart when a new one is written above the old one', () => {
     const dir = bakery();
     edit(dir, OVEN, (t) => t.replace('    func add(_ rack: Rack)', '    func add(all racks: [Rack]) { for r in racks { add(r) } }\n    func add(_ rack: Rack)'));
@@ -134,6 +157,51 @@ describe('a plan for Swift code, reopened after it is built', () => {
     writeFileSync(join(dir, 'Sources/BakeryCore/Till.swift'), 'actor Till {\n    func charge(_ order: Order) async {}\n}\n');
     edit(dir, KITCHEN, (t) => t.replace('    public var kind: Loaf.Kind\n', '    public var kind: Loaf.Kind\n    var total: Int { minutes * 2 }\n').replace('        store.save(order)\n', '        store.save(order)\n        await Till().charge(order)\n        _ = order.total\n'));
     expect(check(map, dir).summary.proposals).toEqual({ pending: 0, done: 6 });
+  });
+});
+
+describe('a call in Swift that can\'t be followed', () => {
+  const dirWith = (lines: string) => {
+    const dir = bakery();
+    edit(dir, KITCHEN, (t) => t.replace('        maker()\n', `        maker()\n${lines}`));
+    return dir;
+  };
+  const nodes = (dir: string) => [
+    box(dir, 'unsure', `${KITCHEN}#Kitchen.unsure`, 'func unsure('),
+    box(dir, 'wipe', `${HEAT}#Rack.wipe`, 'func wipe()'),
+    box(dir, 'turn', `${HEAT}#Rack.turn`, 'func turn()'),
+    box(dir, 'add', `${OVEN}#Oven.add(count:)`, 'func add(count'),
+  ];
+  const checked = (dir: string, to: string, cite: string) => check(mapOf(nodes(dir), { edges: [arrow(dir, 'e', 'unsure', to, KITCHEN, cite)] }), dir).edges.e!;
+
+  it('is confirmed by name when the cited line makes it', () => {
+    const dir = dirWith('        lookup("rack").wipe()\n        lookup("oven").add(count: 2)\n');
+    expect(checked(dir, 'wipe', 'lookup("rack").wipe()')).toMatchObject({ status: 'confirmed', proof: 'name', reasons: [] });
+    expect(checked(dir, 'add', 'lookup("oven")')).toMatchObject({ status: 'confirmed', proof: 'name' }); // the whole line counts, not only the part quoted
+  });
+
+  it('is confirmed by name for each overload that could be meant', () => {
+    const dir = dirWith('        weigh(things)\n');
+    writeFileSync(join(dir, 'Sources/BakeryCore/Scale.swift'), 'func weigh(_ n: Int) {}\nfunc weigh(_ s: String) {}\nfunc weigh(_ d: Double) {}\n');
+    const scale = ['weigh', 'weigh(_:)', 'weigh(_:)~2'].map((name, i) => box(dir, `w${i}`, `Sources/BakeryCore/Scale.swift#${name}`, ['n: Int', 's: String', 'd: Double'][i]!));
+    const edges = scale.map((n) => ({ ...arrow(dir, `e-${n.id}`, 'unsure', n.id, KITCHEN, 'weigh(things)') }));
+    const r = check(mapOf([...nodes(dir), ...scale], { edges }), dir);
+    expect(Object.values(r.edges).map((e) => e.proof)).toEqual(['name', 'name', 'name']);
+  });
+
+  it('isn\'t confirmed by a line that doesn\'t make it, other arguments, or a call known to reach something else', () => {
+    const dir = dirWith('        lookup("rack").wipe()\n        lookup("oven").add(all: 2)\n        Tray().turn()\n');
+    writeFileSync(join(dir, 'Sources/BakeryCore/Tray.swift'), 'struct Tray {\n    func turn() {}\n}\n');
+    const no = (to: string) => ({ status: 'unconfirmed', proof: null, reasons: [`found no call from ${KITCHEN}#Kitchen.unsure to ${to}`] });
+    expect(checked(dir, 'wipe', 'Tray().turn()')).toMatchObject({ status: 'unconfirmed', reasons: [`the cited lines don't show the call from ${KITCHEN}#Kitchen.unsure to ${HEAT}#Rack.wipe; cite the line that makes it`] });
+    expect(checked(dir, 'add', 'lookup("oven").add(all: 2)')).toMatchObject(no(`${OVEN}#Oven.add(count:)`));
+    expect(checked(dir, 'turn', 'Tray().turn()')).toMatchObject(no(`${HEAT}#Rack.turn`));
+  });
+
+  it('doesn\'t settle a proposal: another call of that name may have been there all along', () => {
+    const dir = dirWith('        lookup("rack").wipe()\n');
+    const edges = [{ id: 'e', from: 'unsure', to: 'wipe', kind: 'calls', label: 'wipes', proposed: { kind: 'add' } }];
+    expect(check(mapOf(nodes(dir), { edges }), dir).summary.proposals).toEqual({ pending: 1, done: 0 });
   });
 });
 

@@ -34,8 +34,11 @@ export type Status = 'confirmed' | 'unconfirmed' | 'proposed';
  * longer has what was to change or go.
  */
 export type ProposalCheck = { kind: Proposal['kind']; state: 'pending' | 'done' };
-/** `fact`: the extracted code facts back the claim. `text`: the cited lines say what the claim says. */
-export type Proof = 'fact' | 'text';
+/**
+ * `fact`: the extracted code facts back the claim. `text`: the cited lines say what the claim says. `name`: the cited
+ * line calls something of that name, and the facts can't tell for certain that it is this one.
+ */
+export type Proof = 'fact' | 'text' | 'name';
 export type EvidenceCheck = { file: string; line: number; ok: boolean; foundAt: number | null; reason: string | null };
 /**
  * On a map of a change (`since`): how this box or arrow differs from that commit, worked out from the two versions of
@@ -364,17 +367,35 @@ function factBacked(e: MapEdge, byId: ReadonlyMap<string, MapNode>): boolean {
 
 function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cmp: Compare | null, window: number): ClaimCheck {
   const inFacts = (side: Side) => factBacked(e, byId) && checkEdgeNow({ ...e, evidence: [] }, byId, side.repo, side.facts, window).status === 'confirmed';
+  // A call matched by name in either version goes by its lines: the facts can lose or find one that hasn't changed.
+  const byLines = (side: Side) => !factBacked(e, byId) || (e.kind === 'calls' && mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
   if (e.removed) {
     // Gone when the facts no longer show it, or (for an arrow only its lines prove) when a line it cites has gone.
-    const stillThere = () => (factBacked(e, byId) ? inFacts(now) : e.evidence.every((x) => hasLine(now, x.file, x.text)));
+    const stillThere = (base: Side) => inFacts(now) || ((byLines(now) || byLines(base)) && e.evidence.every((x) => hasLine(now, x.file, x.text)));
     return checkGone(cmp, (side) => checkEdgeNow(e, byId, side.repo, side.facts, window), stillThere);
   }
   const c = checkEdgeAsIs(e, byId, now.repo, now.facts, window);
   if (!cmp?.base || e.proposed || c.status !== 'confirmed') return c;
   // An arrow is new, or it isn't: new when the facts didn't show it then, or when a line that proves it wasn't there.
   const base = cmp.base;
-  const added = factBacked(e, byId) ? !inFacts(base) : e.evidence.some((x) => !hasLine(base, x.file, x.text));
+  const added = !inFacts(base) && (!(byLines(now) || byLines(base)) || e.evidence.some((x) => !hasLine(base, x.file, x.text)));
   return added ? { ...c, change: { kind: 'added' } } : c;
+}
+
+/** Whether `from` makes a call that could reach `to`, where the code doesn't say which declaration it reaches. */
+function mayCall(facts: Facts, from: string, to: string): boolean {
+  return !!facts.get(fileOf(from))?.maybe?.some((m) => within(m.from, from) && m.to === to);
+}
+
+/** Whether a line cited in the caller's file has the called function's name; for an initialiser, its type's does too. */
+function namesCall(repo: RepoReader, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
+  const path = to.slice(to.indexOf('#') + 1).replace(/~\d+$/, '').replace(/\([^)]*\)$/, '').split('.');
+  const names = path.at(-1) === 'init' ? path.slice(-2) : path.slice(-1);
+  return evidence.some((x) => {
+    if (x.file !== fileOf(from) || x.foundAt === null) return false;
+    const words = repo.text(x.file)?.split('\n')[x.foundAt - 1]?.split(/[^\p{L}\p{N}_]+/u) ?? [];
+    return names.some((n) => words.includes(n));
+  });
 }
 
 function checkEdgeAsIs(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: RepoReader, facts: Facts, window: number): ClaimCheck {
@@ -395,7 +416,11 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
   if (e.kind === 'calls') {
     if (!from.symbol || !to.symbol) return result(evidence, reasons, 'text');
     const calls = facts.calls(fileOf(from.symbol), [fileOf(to.symbol)]);
-    if (!calls.some((c) => within(c.from, from.symbol!) && c.to === to.symbol)) reasons.push(`the code has no call from ${from.symbol} to ${to.symbol}`);
+    if (calls.some((c) => within(c.from, from.symbol!) && c.to === to.symbol)) return result(evidence, reasons, 'fact');
+    // A call the facts can't follow is not a missing call: the cited line has to show it instead.
+    const may = mayCall(facts, from.symbol, to.symbol);
+    if (may && namesCall(repo, evidence, from.symbol, to.symbol)) return result(evidence, reasons, 'name');
+    reasons.push(may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
     return result(evidence, reasons, 'fact');
   }
 
