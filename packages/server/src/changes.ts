@@ -3,12 +3,14 @@
 // and the CLI's Claude, which has no shell, still knows where to look.
 import { execFileSync } from 'node:child_process';
 import { commitInfo, createBaseReader, createRepoReader, isSecretPath } from '@illuminate/core';
-import { createFactsIndex, diffSymbols, fileExistsIn, isCodeFile, type SymbolFact } from '@illuminate/facts';
+import { createFactsIndex, diffSymbols, fileExistsIn, isCodeFile, isTreeSitterFile, type SymbolFact } from '@illuminate/facts';
 
 export type FileChange = { file: string; what: 'new' | 'changed' | 'deleted'; detail: string };
 export type Changes = { commit: string; subject: string | null; files: FileChange[] };
 
 const MAX_NAMES = 8;
+/** A file the code facts name functions in. */
+const hasFunctions = (file: string) => isCodeFile(file) || isTreeSitterFile(file);
 const gitList = (root: string, args: string[]): string[] => {
   try {
     return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }).toString().split('\u0000').filter(Boolean);
@@ -35,13 +37,13 @@ export function changesSince(root: string, ref: string): Changes | null {
   const files = [...found]
     .filter(([file]) => !file.startsWith('.illuminate/') && !isSecretPath(file))
     .map(([file, what]): FileChange => {
-      if (!isCodeFile(file)) return { file, what, detail: '' };
+      if (!hasFunctions(file)) return { file, what, detail: '' };
       const d = diffSymbols(symbols(file, base.text(file)), symbols(file, what === 'deleted' ? null : now.text(file)));
       const changed = [...d.sig, ...d.body];
       return { file, what, detail: [...names('new', d.added), ...names('changed', changed), ...names('removed', d.removed), ...names('renamed', d.renamed.map(([, to]) => to))].join('; ') };
     })
     // Code first: it is what a map is made of.
-    .sort((a, b) => Number(isCodeFile(b.file)) - Number(isCodeFile(a.file)) || a.file.localeCompare(b.file));
+    .sort((a, b) => Number(hasFunctions(b.file)) - Number(hasFunctions(a.file)) || a.file.localeCompare(b.file));
   return { commit: base.commit, subject: commitInfo(base.root, base.commit).subject, files };
 }
 

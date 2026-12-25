@@ -10,7 +10,7 @@ const MAX_SYMBOL_FILES = 150;
 const MAX_SYMBOLS_PER_FILE = 40;
 const CITABLE = new Set(['function', 'method', 'component', 'class']);
 /** Tests, fixtures and mocks: code that exists to exercise the app, which a map of the app shouldn't start from. */
-const TEST_FILE = /(^|\/)(test|tests|__tests__|__mocks__|e2e|fixtures?)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$/;
+const TEST_FILE = /(^|\/)(test|tests|__tests__|__mocks__|e2e|fixtures?)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py)$|(^|\/)test_[^/]*\.py$|(^|\/)\w*Tests?\/.*\.swift$|Tests?\.swift$/;
 const section = (title: string, lines: string[], max = MAX_LINES) =>
   lines.length ? [`${title}:`, ...lines.slice(0, max), ...(lines.length > max ? [`  …and ${lines.length - max} more`] : []), ''] : [];
 

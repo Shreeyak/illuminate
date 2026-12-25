@@ -3,5 +3,5 @@ import { initTreeSitter } from '@illuminate/facts';
 
 export { check, parseMap } from '@illuminate/core';
 
-/** Python and Go facts need the tree-sitter runtime; TS/JS doesn't. Loading it is cheap and happens once. */
+/** Python, Go and Swift facts need the tree-sitter runtime; TS/JS doesn't. Loading it is cheap and happens once. */
 export const initTreeSitterForChecks = () => initTreeSitter();

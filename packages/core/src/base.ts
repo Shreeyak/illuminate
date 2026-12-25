@@ -43,6 +43,10 @@ export type BaseReader = RepoReader & {
   commit: string;
   /** Whether the commit has this file. */
   has(rel: string): boolean;
+  /** Every file the commit has. */
+  files(): string[];
+  /** Reads many files in one go: asking git for each one starts a process a file. */
+  preload(rels: readonly string[]): void;
 };
 
 /** A reader over the repo as it was at `ref`, or null when `ref` names no commit here. */
@@ -52,24 +56,48 @@ export function createBaseReader(root: string, ref: string): BaseReader | null {
   if (!commit) return null;
   let files: Set<string> | null = null;
   // Run from `root`, git lists and reads paths relative to it, so a repo inside a bigger checkout works the same.
-  const has = (rel: string) => (files ??= new Set((git(realRoot, ['ls-tree', '-r', '--name-only', '-z', commit]) ?? '').split('\u0000').filter(Boolean))).has(rel);
+  const all = () => (files ??= new Set((git(realRoot, ['ls-tree', '-r', '--name-only', '-z', commit]) ?? '').split('\u0000').filter(Boolean)));
+  const has = (rel: string) => all().has(rel);
   const cache = new Map<string, ReadResult>();
+  const textOf = (text: string): ReadResult => {
+    if (text.length > MAX_FILE_BYTES) return { ok: false, reason: 'file is too large to check' };
+    if (text.slice(0, 8000).includes('\u0000')) return { ok: false, reason: 'binary file' };
+    return { ok: true, text };
+  };
+  const preload = (rels: readonly string[]) => {
+    const want = rels.filter((rel) => !cache.has(rel) && isSafeRelativePath(rel) && !isSecretPath(rel) && !rel.includes('\n') && has(rel));
+    if (want.length < 2) return;
+    let out: Buffer;
+    try {
+      out = execFileSync('git', ['cat-file', '--batch'], { cwd: realRoot, input: want.map((rel) => `${commit}:./${rel}\n`).join(''), stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 512 * 1024 * 1024 });
+    } catch {
+      return; // they are read one by one instead
+    }
+    // Each reply is a line "<hash> <type> <size>", then that many bytes and a line break; "<name> missing" has no more.
+    let at = 0;
+    for (const rel of want) {
+      const end = out.indexOf(10, at);
+      if (end < 0) return;
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(out.toString('utf8', at, end))?.[1];
+      at = end + 1;
+      if (size === undefined) return;
+      cache.set(rel, textOf(out.toString('utf8', at, at + Number(size))));
+      at += Number(size) + 1;
+    }
+  };
   const readUncached = (rel: string): ReadResult => {
     if (!isSafeRelativePath(rel)) return { ok: false, reason: 'path is outside the repo' };
     if (isSecretPath(rel)) return { ok: false, reason: 'secret files are never read' };
     if (!has(rel)) return { ok: false, reason: 'file not found' };
     const text = git(realRoot, ['show', `${commit}:./${rel}`]);
-    if (text === null) return { ok: false, reason: 'file not found' };
-    if (text.length > MAX_FILE_BYTES) return { ok: false, reason: 'file is too large to check' };
-    if (text.slice(0, 8000).includes('\u0000')) return { ok: false, reason: 'binary file' };
-    return { ok: true, text };
+    return text === null ? { ok: false, reason: 'file not found' } : textOf(text);
   };
   const read = (rel: string): ReadResult => {
     let hit = cache.get(rel);
     if (!hit) cache.set(rel, (hit = readUncached(rel)));
     return hit;
   };
-  return { root: realRoot, commit, has, read, text: (rel) => { const r = read(rel); return r.ok ? r.text : null; } };
+  return { root: realRoot, commit, has, files: () => [...all()], preload, read, text: (rel) => { const r = read(rel); return r.ok ? r.text : null; } };
 }
 
 /**

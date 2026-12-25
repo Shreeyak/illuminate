@@ -1,7 +1,9 @@
-// Facts for Python and Go with web-tree-sitter. The runtime and grammars come pinned
-// together from @vscode/tree-sitter-wasm (tree-sitter 0.25.1). Loading is async (`initTreeSitter`, once per process);
+// Facts for Python, Go and Swift with web-tree-sitter. The runtime and grammars come pinned
+// together from @vscode/tree-sitter-wasm (tree-sitter 0.25.1), except Swift's, which it doesn't have (see `grammars/`).
+// Loading is async (`initTreeSitter`, once per process);
 // after that every parse is synchronous, so these files go through the same sync scan, edit gate and PostToolUse
-// paths as TypeScript. Before it is loaded, Python and Go files simply have no facts.
+// paths as TypeScript. Before it is loaded, these files simply have no facts.
+// Python and Go are read here; Swift is read in swift.ts, and its calls are linked in swift-link.ts.
 //
 // Produces the same `FileFacts` as the TypeScript extractor: imports (repo paths, else `vendor:<package>`), symbols
 // (functions, classes, methods; Go types), calls through import bindings and same-file/package definitions, routes
@@ -9,19 +11,21 @@
 // `main`), and table writes/reads (Django `Model.objects…`, SQLAlchemy `session.add(Model(…))` / `insert(Model)`, raw SQL).
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CallFact, EntryFact, FileFacts, RouteFact, SymbolFact, SymbolKind, WriteSite } from '../contracts/facts';
 import { hashText, squash } from './hash';
 import { routeFact } from './routes';
 import { normalizePath } from '../imports';
+import { readSwift } from './swift';
+import { SwiftProject, type SwiftSources } from './swift-link';
 
 type TS = typeof import('@vscode/tree-sitter-wasm');
 type Node = import('@vscode/tree-sitter-wasm').Node;
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 
-export type TreeSitterLang = 'python' | 'go';
-export const TREE_SITTER_EXTENSIONS: Record<string, TreeSitterLang> = { '.py': 'python', '.go': 'go' };
+export type TreeSitterLang = 'python' | 'go' | 'swift';
+export const TREE_SITTER_EXTENSIONS: Record<string, TreeSitterLang> = { '.py': 'python', '.go': 'go', '.swift': 'swift' };
 export const treeSitterLang = (path: string): TreeSitterLang | null => {
   const dot = path.lastIndexOf('.');
   return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? null;
@@ -30,7 +34,7 @@ export const treeSitterLang = (path: string): TreeSitterLang | null => {
 let parsers: Partial<Record<TreeSitterLang, Parser>> | null = null;
 let loading: Promise<void> | null = null;
 
-/** Load the runtime and the Python and Go grammars (idempotent). Rejects if the wasm files can't be loaded. */
+/** Load the runtime and the grammars (idempotent). Rejects if the wasm files can't be loaded. */
 export function initTreeSitter(): Promise<void> {
   return (loading ??= (async () => {
     const require = createRequire(import.meta.url);
@@ -48,11 +52,14 @@ export function initTreeSitter(): Promise<void> {
       p.setLanguage(await ts.Language.load(join(dir, file)));
       out[lang] = p;
     }
+    const swift = own ? join(dir, 'tree-sitter-swift.wasm') : fileURLToPath(new URL('../../grammars/tree-sitter-swift.wasm', import.meta.url));
+    out.swift = new ts.Parser();
+    out.swift.setLanguage(await ts.Language.load(swift));
     parsers = out;
   })());
 }
 
-/** Whether Python and Go files can be parsed now (after `initTreeSitter` resolved). */
+/** Whether Python, Go and Swift files can be parsed now (after `initTreeSitter` resolved). */
 export const treeSitterReady = () => parsers !== null;
 
 /** What the extractor may look up about the rest of the repo (all optional; without them imports stay unresolved). */
@@ -63,7 +70,7 @@ export type LangContext = {
   read?: (path: string) => string | null;
   /** go.mod `module` path. */
   goModule?: string | null;
-};
+} & SwiftSources;
 
 /** A LangContext on the files under `root` on disk (go.mod read once). */
 export function diskLangContext(root: string, exists?: (path: string) => boolean): LangContext {
@@ -81,12 +88,41 @@ export function diskLangContext(root: string, exists?: (path: string) => boolean
   };
 }
 
-/** Facts for a Python or Go file. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */
+/** One per context, so the files of a module are read once for all of them. */
+const swiftProjects = new WeakMap<LangContext, SwiftProject>();
+
+function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileFacts, parser: Parser): boolean {
+  const file = readSwift(source, parser, facts.hash);
+  const id = (s: { name: string } | null) => (s ? `${path}#${s.name}` : null);
+  facts.symbols = file.symbols.map((s) => ({
+    id: `${path}#${s.name}`, file: path, name: s.name, kind: s.kind, exported: s.exported, parent: id(s.parent),
+    span: { start: s.start, end: s.end }, sigHash: s.sigHash, bodyHash: s.bodyHash,
+  }));
+  if (file.main || (file.topLevelCode && basename(path) === 'main.swift')) facts.entries = [{ id: `entry:main:${path}`, kind: 'main', file: path, symbol: id(file.main), label: path }];
+  for (const s of file.strings) {
+    // Upper-case SQL at the start of a string (GRDB, SQLite), so a message such as "Update failed" isn't a table.
+    const put = (list: WriteSite[], re: RegExp) => {
+      for (const m of s.text.matchAll(re)) {
+        const w = { table: m[1]!.split('.').pop()!, symbol: id(s.from), via: 'sql' };
+        if (!list.some((x) => x.table === w.table && x.symbol === w.symbol)) list.push(w);
+      }
+    };
+    if (/^\s*(?:INSERT|REPLACE|DELETE|MERGE|WITH|UPDATE\s[^;]*\sSET)\s/.test(s.text)) put(facts.writes, SQL_WRITE);
+    if (/^\s*(?:SELECT|WITH)\s/.test(s.text)) put(facts.reads!, SQL_READ);
+  }
+  let project = swiftProjects.get(ctx);
+  if (!project) swiftProjects.set(ctx, (project = new SwiftProject(ctx, parser)));
+  project.link(path, file, facts);
+  return file.parsed;
+}
+
+/** Facts for a Python, Go or Swift file. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */
 export function extractTreeSitter(path: string, source: string, ctx: LangContext = {}): { facts: FileFacts; parsed: boolean } {
   const facts: FileFacts = { path, hash: hashText(source), imports: [], writes: [], reads: [], symbols: [], calls: [], routes: [], entries: [] };
   const lang = treeSitterLang(path);
   const parser = lang ? parsers?.[lang] : undefined;
   if (!lang || !parser) return { facts, parsed: false };
+  if (lang === 'swift') return { parsed: swiftFacts(path, source, ctx, facts, parser), facts };
   const tree = parser.parse(source);
   if (!tree) return { facts, parsed: false };
   try {

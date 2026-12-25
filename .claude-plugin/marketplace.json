@@ -5,8 +5,15 @@
   "plugins": [
     {
       "name": "illuminate",
-      "source": "./plugin",
-      "description": "Ask how your code works and get a checked map you can point at and ask about."
+      "source": "./",
+      "description": "Ask how your code works and get a checked map you can point at and ask about. Runs from this checkout.",
+      "skills": ["./plugin/skills/illuminate"],
+      "mcpServers": {
+        "illuminate": {
+          "command": "node",
+          "args": ["--liftoff-only", "${CLAUDE_PLUGIN_ROOT}/packages/server/bin/illuminate.mjs", "channel", "--via", "plugin"]
+        }
+      }
     }
   ]
 }

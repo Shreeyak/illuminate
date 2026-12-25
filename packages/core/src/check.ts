@@ -1,6 +1,6 @@
 // The checker: decides which claims in a map the code actually backs. It reads the repo and never writes. One function,
 // used everywhere a map reaches a person: when it's published, on every answer, when a saved map is reopened, after a fix.
-// No model calls. Python and Go facts need `initTreeSitter()` to have been awaited once; TS/JS needs nothing.
+// No model calls. Python, Go and Swift facts need `initTreeSitter()` to have been awaited once; TS/JS needs nothing.
 import {
   DEFAULT_IGNORE,
   carryResolver,
@@ -16,6 +16,7 @@ import {
   type CallFact,
   type Exists,
   type FileFacts,
+  type SymbolFact,
 } from '@illuminate/facts';
 import { commitInfo, createBaseReader, lineDiff, type BaseReader } from './base';
 import { isAddition, type CodeMap, type Evidence, type MapAbsence, type MapEdge, type MapNode, type Proposal } from './format';
@@ -145,8 +146,8 @@ export function settledProposals(report: CheckReport): { id: string; what: 'box'
 }
 
 /** Facts per file, extracted on demand and cached for one check. */
-function factsFor(repo: RepoReader, exists: Exists) {
-  const index = createFactsIndex(repo.root, exists, repo.text);
+function factsFor(repo: RepoReader, exists: Exists, base?: BaseReader) {
+  const index = createFactsIndex(repo.root, exists, repo.text, [], base && { files: () => base.files().filter((f) => !matchesAny(DEFAULT_IGNORE, f)), preload: base.preload });
   const cache = new Map<string, FileFacts | null>();
   const get = (file: string): FileFacts | null => {
     if (!cache.has(file)) {
@@ -188,7 +189,7 @@ export function sidesOf(map: Pick<CodeMap, 'since'>, root: string): { now: Side;
   const repo = createRepoReader(root);
   const now: Side = { repo, facts: factsFor(repo, fileExistsIn(repo.root)) };
   const baseRepo = map.since ? createBaseReader(repo.root, map.since) : null;
-  const base: BaseSide | null = baseRepo && { repo: baseRepo, facts: factsFor(baseRepo, carryResolver((p: string) => baseRepo.has(p), fileExistsIn(repo.root))) };
+  const base: BaseSide | null = baseRepo && { repo: baseRepo, facts: factsFor(baseRepo, carryResolver((p: string) => baseRepo.has(p), fileExistsIn(repo.root)), baseRepo) };
   return { now, base };
 }
 
@@ -278,6 +279,23 @@ function hasLine(side: Side, file: string, text: string): boolean {
 
 const symbolIn = (side: Side, symbol: string) => side.facts.get(fileOf(symbol))?.symbols.find((s) => s.id === symbol) ?? null;
 
+/**
+ * The function a symbol was in the other version. The first overload of a name in a file has it bare (`Oven.init`), so
+ * one written above it takes that name over: overloads are paired by signature first, and only then by name.
+ */
+function symbolBefore(cur: SymbolFact, now: Side, base: Side): SymbolFact | null {
+  const family = (side: Side) => {
+    const bare = (s: SymbolFact) => s.name.replace(/~\d+$/, '').replace(/\([^)]*\)$/, '');
+    return side.facts.get(cur.file)?.symbols.filter((s) => bare(s) === bare(cur) && s.kind === cur.kind) ?? [];
+  };
+  const [after, before] = [family(now), family(base)];
+  const alike = before.filter((s) => s.sigHash === cur.sigHash);
+  const same = alike.find((s) => s.bodyHash === cur.bodyHash) ?? alike[0];
+  if (same || (after.length < 2 && before.length < 2)) return same ?? symbolIn(base, cur.id);
+  const left = before.filter((s) => !after.some((a) => a.sigHash === s.sigHash));
+  return left.find((s) => s.id === cur.id) ?? null;
+}
+
 /** A removed box is still there while its function exists, or (when it names none) while any line it cites does. */
 function nodeStillThere(n: MapNode, now: Side, _base: Side): boolean {
   if (n.symbol && now.facts.get(fileOf(n.symbol))) return !!symbolIn(now, n.symbol);
@@ -296,7 +314,7 @@ function nodeChange(n: MapNode, c: ClaimCheck, now: Side, base: BaseSide): Chang
     const cur = symbolIn(now, n.symbol);
     if (cur && !base.repo.has(file)) return { kind: 'added' };
     if (cur && base.facts.get(file)) {
-      const old = symbolIn(base, n.symbol);
+      const old = symbolBefore(cur, now, base);
       if (!old) return { kind: 'added' };
       if (old.sigHash === cur.sigHash && old.bodyHash === cur.bodyHash) return null;
       const diff = lineDiff(base.repo.text(file)!.slice(old.span.start, old.span.end), now.repo.text(file)!.slice(cur.span.start, cur.span.end));

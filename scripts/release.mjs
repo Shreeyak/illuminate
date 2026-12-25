@@ -77,6 +77,10 @@ for (const [name, files] of Object.entries(COPIED)) {
   const licence = fs.readdirSync(dir).find((f) => /^licen[cs]e/i.test(f));
   bundled.set(name, `${name}@${read(`node_modules/${name}/package.json`).version} (${files.join(', ')}, in dist/tree-sitter)\n\n${fs.readFileSync(path.join(dir, licence), 'utf8').trim()}\n`);
 }
+// The Swift grammar isn't in that package: it is kept in packages/facts/grammars, with its licence.
+const grammars = path.join(root, 'packages/facts/grammars');
+fs.copyFileSync(path.join(grammars, 'tree-sitter-swift.wasm'), path.join(out, 'dist/tree-sitter/tree-sitter-swift.wasm'));
+bundled.set('tree-sitter-swift', `tree-sitter-swift@0.7.3 (tree-sitter-swift.wasm, in dist/tree-sitter)\n\n${fs.readFileSync(path.join(grammars, 'tree-sitter-swift.LICENSE'), 'utf8').trim()}\n`);
 const notices = [...bundled.keys()].sort().map((name) => bundled.get(name));
 fs.writeFileSync(path.join(out, 'THIRD_PARTY_LICENSES'), `Packages bundled into dist/, with their licences.\n\n${notices.join(`\n${'-'.repeat(78)}\n\n`)}`);
 

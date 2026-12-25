@@ -12,7 +12,7 @@ const MAX_LINES = 30;
 const MAX_BLOCKS = 4;
 
 const LANG: Record<string, string> = {
-  '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.jsx': 'jsx', '.mjs': 'js', '.cjs': 'js', '.py': 'python', '.go': 'go',
+  '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.jsx': 'jsx', '.mjs': 'js', '.cjs': 'js', '.py': 'python', '.go': 'go', '.swift': 'swift',
   '.rs': 'rust', '.java': 'java', '.rb': 'ruby', '.sol': 'solidity', '.css': 'css', '.html': 'html', '.json': 'json',
   '.sql': 'sql', '.sh': 'bash', '.yml': 'yaml', '.yaml': 'yaml', '.md': 'markdown',
 };

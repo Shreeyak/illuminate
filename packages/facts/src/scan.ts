@@ -32,7 +32,7 @@ export function isCodeFile(path: string): boolean {
   return CODE_EXTENSIONS.some((ext) => path.endsWith(ext));
 }
 
-/** A Python or Go file, once tree-sitter is loaded (`initTreeSitter`); before that they carry no facts. */
+/** A Python, Go or Swift file, once tree-sitter is loaded (`initTreeSitter`); before that they carry no facts. */
 export const isTreeSitterFile = (path: string) => treeSitterLang(path) !== null && treeSitterReady();
 
 /**
@@ -123,11 +123,14 @@ export function listRepoFiles(root: string, ignore: readonly string[] = DEFAULT_
   return files.sort();
 }
 
+/** The files of the version of the code being read, when that isn't the folder on disk (a commit). */
+export type FileSource = { files: () => readonly string[]; preload?: (paths: readonly string[]) => void };
+
 /** Extracts facts for one file at a time with the repo's resolver, package entries and language context. */
-export function createFactsIndex(root: string, exists: Exists, read: (path: string) => string | null, routes: readonly RoutePattern[] = []) {
+export function createFactsIndex(root: string, exists: Exists, read: (path: string) => string | null, routes: readonly RoutePattern[] = [], source: FileSource = { files: () => listRepoFiles(root) }) {
   const resolve = (from: string, spec: string) => resolveSpecifier(from, spec, exists);
   let entries: Map<string, PackageEntry[]> | null = null;
-  const lang = { ...diskLangContext(root, exists), read: (p: string) => read(p) };
+  const lang = { ...diskLangContext(root, exists), read: (p: string) => read(p), ...source };
   const ctx = (path: string): ExtractContext => ({
     recordOf: (file) => {
       if (!isCodeFile(file)) return null;
@@ -173,7 +176,7 @@ export function scanRepoFacts(root: string, options: ScanOptions = {}): RepoScan
     }
     return t;
   };
-  const index = createFactsIndex(root, exists, read, options.routes);
+  const index = createFactsIndex(root, exists, read, options.routes, { files: () => files });
   const fileFacts: Record<string, FileFacts> = {};
   for (const file of files) {
     if (!file.endsWith('.sql') && !isCodeFile(file) && !isTreeSitterFile(file)) continue;
