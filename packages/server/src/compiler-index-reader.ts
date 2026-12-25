@@ -10,7 +10,8 @@
  *   C <line> <column> <kind> <id> <name>                a declaration without it (in a header, a protocol)
  *   R <line> <column> <kind> <id> <name>                a use of one
  *   G <line> <column> <kind> <id> <name>                a use it may have only guessed: a message to an `id` or \`super\`
- *   O <id> <id>                                         the first overrides or implements the second
+ *   U <line> <column> <kind> <id> <name>                a function's name without a call: one handed over (\`every(ring)\`)
+ *   O <id> <id>                                       the first overrides or implements the second
  * Only what the index's units name is read: records left behind by an older build are not. A header is in the unit of
  * every file that includes it: its record is printed the first time, and after that only the line that names it.
  */
@@ -57,7 +58,7 @@ typedef void *ref;
 EACH_FUNCTION(DECLARE)
 
 enum { DECLARATION = 1 << 0, DEFINITION = 1 << 1, REFERENCE = 1 << 2, CALL = 1 << 5, OVERRIDE_OF = 1 << 11, RECEIVED_BY = 1 << 12 };
-enum { DEPENDS_ON_RECORD = 2, KIND_MODULE = 1, KIND_INSTANCE_METHOD = 16, KIND_PARAMETER = 25 };
+enum { DEPENDS_ON_RECORD = 2, KIND_MODULE = 1, KIND_FUNCTION = 12, KIND_INSTANCE_METHOD = 16, KIND_STATIC_METHOD = 18, KIND_PARAMETER = 25 };
 static ref store;
 static const char *root;
 static void *printed;
@@ -97,13 +98,15 @@ static bool guessed(ref occurrence, ref symbol, uint64_t roles, unsigned kind) {
   return !received;
 }
 
+static bool is_function(unsigned kind) { return kind == KIND_FUNCTION || (kind >= KIND_INSTANCE_METHOD && kind <= KIND_STATIC_METHOD); }
+
 static bool each_occurrence(void *context, ref occurrence) {
   uint64_t roles = occurrence_get_roles(occurrence);
   ref symbol = occurrence_get_symbol(occurrence);
   unsigned kind = symbol_get_kind(symbol), line, column;
   if (!(roles & (DECLARATION | DEFINITION | REFERENCE)) || kind == KIND_MODULE || kind == KIND_PARAMETER) return true;
   occurrence_get_line_col(occurrence, &line, &column);
-  printf("%c\t%u\t%u\t%u\t", roles & DEFINITION ? 'D' : roles & DECLARATION ? 'C' : guessed(occurrence, symbol, roles, kind) ? 'G' : 'R', line, column, kind);
+  printf("%c\t%u\t%u\t%u\t", roles & DEFINITION ? 'D' : roles & DECLARATION ? 'C' : guessed(occurrence, symbol, roles, kind) ? 'G' : is_function(kind) && !(roles & CALL) ? 'U' : 'R', line, column, kind);
   put(symbol_get_usr(symbol));
   printf("\t");
   put(symbol_get_name(symbol));

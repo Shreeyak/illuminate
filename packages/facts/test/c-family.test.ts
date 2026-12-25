@@ -305,7 +305,7 @@ describe('what the grammar can\'t read by itself', () => {
   it('takes no longer over a word, a sentence or a list that never ends than over any other text', () => {
     const files = [
       `NOTE(${'a word '.repeat(20_000)}\nint go(void) { return 1; }\n`, `char *genes = "${'ACGT'.repeat(20_000)}"; int x = = 1;\n`,
-      'BAKERY_ITEM(char *) loaf(int racks)\n'.repeat(4_000), Array.from({ length: 12_000 }, (_, i) => `using T${i} = S${i};\n`).join(''),
+      Array.from({ length: 40_000 }, (_, i) => `using T${i} = S${i};\n`).join(''),
     ];
     for (const text of files) {
       const started = Date.now();

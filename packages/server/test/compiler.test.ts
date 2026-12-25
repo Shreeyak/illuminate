@@ -265,7 +265,7 @@ describe.skipIf(!canBuild)('a real build', () => {
     const root = realpathSync(put(temp(), {
       'oven.h': 'struct Oven {\n  void heat(int degrees);\n  void heat(char letter);\n};\n',
       'oven.cc': '#include "oven.h"\nvoid Oven::heat(int degrees) {}\nvoid Oven::heat(char letter) {}\n',
-      'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\n',
+      'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\nvoid every(void (*what)(Oven&));\nvoid all() { every(bake); }\n',
       'burn.cc': '#include "oven.h"\nvoid burn(Oven& oven) { oven.heat(\'c\'); oven.explode(); }\n',
     }));
     const list = ['oven.cc', 'bake.cc', 'burn.cc'].map((file) => ({ directory: root, file, command: `c++ -Wp,-MMD,.${file}.d -c ${file} -o ${file}.o` }));
@@ -276,7 +276,8 @@ describe.skipIf(!canBuild)('a real build', () => {
     expect(r).toMatchObject({ covered: 4, total: 4 });
     expect(r.error).toContain('explode');
     const said = readCompiled(root)!.files;
-    expect(said['bake.cc']).toMatchObject({ calls: [{ from: 'bake.cc#bake', to: 'oven.cc#Oven.heat(char)' }], not: [{ to: 'oven.cc#Oven.heat', goes: ['oven.cc#Oven.heat(char)'] }] });
+    // `all` calls `every`, and only hands `bake` over.
+    expect(said['bake.cc']).toMatchObject({ calls: [{ from: 'bake.cc#bake', to: 'oven.cc#Oven.heat(char)' }, { from: 'bake.cc#all', to: 'bake.cc#every' }], maybe: [{ from: 'bake.cc#all', to: 'bake.cc#bake' }], not: [{ to: 'oven.cc#Oven.heat', goes: ['oven.cc#Oven.heat(char)'] }] });
     expect(Object.entries(said).filter(([, f]) => f.partial).map(([f]) => f).sort()).toEqual(['burn.cc', 'oven.h']);
     expect(readdirSync(root).sort()).toEqual(['bake.cc', 'burn.cc', 'compile_commands.json', 'oven.cc', 'oven.h']);
   }, 60_000);

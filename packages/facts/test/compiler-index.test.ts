@@ -162,6 +162,19 @@ describe('the index of C, C++ and Objective-C', () => {
     expect(parseCompilerIndex(row('b.swift', 'G'), '/repo').files[0]!.references.length).toBe(1);
   });
 
+  it('makes no call of a function that is only handed over by name', () => {
+    const files = { 'a.c': 'void ring(int n) {}\nvoid open(void) { every(ring); }\nvoid shut(void) { every(ring); ring(1); }\n' };
+    const text = ['F\t1\tr\t/repo/a.c', 'D\t1\t6\t12\tring\tring', 'D\t2\t6\t12\topen\topen', 'U\t2\t25\t12\tring\tring', 'D\t3\t6\t12\tshut\tshut', 'U\t3\t25\t12\tring\tring', 'R\t3\t32\t12\tring\tring'].join('\n');
+    const facts = { 'a.c': extractTreeSitter('a.c', files['a.c'], { files: () => ['a.c'], read: () => files['a.c'] }).facts };
+    expect(compiledCalls(parseCompilerIndex(text, '/repo'), facts, () => files['a.c'])['a.c']).toMatchObject({ calls: [{ from: 'a.c#shut', to: 'a.c#ring' }], maybe: [{ from: 'a.c#open', to: 'a.c#ring' }], not: [] });
+  });
+
+  it('settles on no overload where a template\'s call could reach each, all of which clang names', () => {
+    const files = { ...OVEN, 'a.cc': '#include "oven.h"\ntemplate <class T> void bake(Oven& o, T t) {\n  o.heat(t);\n}\n' };
+    const r = linked(files, [['a.cc', { uses: [heats('o.heat(t)', 'int'), heats('o.heat(t)', 'char')] }], header, code]).of('a.cc');
+    expect(r).toMatchObject({ calls: [], maybe: ['a.cc#bake -> oven.cc#Oven.heat', 'a.cc#bake -> oven.cc#Oven.heat(char)'], not: [] });
+  });
+
   it('keeps an Objective-C message open to every class with that method', () => {
     const files = { 'a.m': 'void open(void) { [find() ring]; }\n', 'b.m': '@implementation LoudTill\n- (void)ring {}\n@end\n' };
     // A subclass can have it in a category, and then the index doesn't tie it to the method it runs instead of.

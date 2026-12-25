@@ -9,7 +9,11 @@ export type CompiledFile = {
   /** Content hash of the source that was compiled (`FileFacts.hash`). It says nothing about any other version. */
   hash: string;
   calls: { from: string; to: string }[];
-  /** A call to a protocol's requirement, or to a method that is overridden: which of these runs is only known then. */
+  /**
+   * A call to a protocol's requirement, or to a method that is overridden: which of these runs is only known then. In
+   * C, C++ and Objective-C also a function that is only handed over by name, and in a C++ template each overload a call
+   * could reach.
+   */
   maybe: { from: string; to: string }[];
   /** Links the code alone suggested and the compiler says are wrong: `from` calls `goes` by that name, never `to`. */
   not: { from: string; to: string; goes: string[] }[];
@@ -21,7 +25,7 @@ export type CompiledFile = {
 };
 export type CompiledCalls = Record<string, CompiledFile>;
 
-type Name = { line: number; column: number; usr: string; name: string; kind: number };
+type Name = { line: number; column: number; usr: string; name: string; kind: number; /** Named without being called: a function handed over. */ handed?: true };
 type IndexedFile = {
   path: string;
   /** When the compiler last wrote it (epoch ms). */
@@ -32,7 +36,7 @@ type IndexedFile = {
   references: Name[];
 };
 export type CompilerIndex = { files: IndexedFile[]; /** A declaration, and what it overrides or implements. */ overrides: Map<string, Set<string>> };
-const ROWS: Record<string, 'definitions' | 'declarations' | 'references'> = { D: 'definitions', C: 'declarations', R: 'references', G: 'references' };
+const ROWS: Record<string, 'definitions' | 'declarations' | 'references'> = { D: 'definitions', C: 'declarations', R: 'references', G: 'references', U: 'references' };
 
 /** Reads what the index reader prints (`compiler-index-reader.ts` in the server): one tab-separated line per fact. */
 export function parseCompilerIndex(text: string, root: string): CompilerIndex {
@@ -52,8 +56,9 @@ export function parseCompilerIndex(text: string, root: string): CompilerIndex {
     } else if (what === 'O') (overrides.get(f[0]!) ?? overrides.set(f[0]!, new Set()).get(f[0]!)!).add(f[1]!);
     else if (what && ROWS[what]) {
       const file = files.at(-1);
+      const isSwift = file?.path.endsWith('.swift');
       // What clang only guessed is left out, as if it had said nothing there. Swift knows what it calls.
-      if (what !== 'G' || file?.path.endsWith('.swift')) file?.[ROWS[what]!].push({ line: Number(f[0]), column: Number(f[1]), kind: Number(f[2]), usr: f[3]!, name: f[4]!.replace(/\(.*$/, '') });
+      if (what !== 'G' || isSwift) file?.[ROWS[what]!].push({ line: Number(f[0]), column: Number(f[1]), kind: Number(f[2]), usr: f[3]!, name: f[4]!.replace(/\(.*$/, ''), ...(what === 'U' && !isSwift && { handed: true as const }) });
     }
   }
   return { files, overrides };
@@ -168,6 +173,10 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
     /** Per caller and name: what the compiler says that name is there. */
     const named = new Map<string, { usrs: Set<string>; to: Set<string> }>();
     const typesAt = new Map(f.references.filter((r) => TYPES.has(r.kind)).map((r) => [`${r.line}:${r.column}`, r.usr]));
+    // In a C++ template, a call whose overload depends on what it is made for: clang names every one it could be.
+    const overloads = new Map<string, Set<string>>();
+    const placeOf = (r: Name) => `${r.line}:${r.column}:${r.name}`;
+    if (!f.path.endsWith('.swift')) for (const r of f.references) if (r.kind !== CONSTRUCTOR && CALLABLE.has(r.kind)) put(overloads, placeOf(r), r.usr);
     for (const r of f.references) {
       const offset = f.at(r.line, r.column);
       const from = f.around(offset)?.id ?? f.path;
@@ -177,7 +186,7 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
       seen.usrs.add(r.usr);
       for (const id of to) seen.to.add(id);
       const link = (map: typeof calls, id: string) => { if (id !== from) map.set(`${from}\u0000${id}`, { from, to: id }); };
-      for (const id of to) if (hasCode(symbols.get(id)!) || implementers.has(r.usr)) link(to.length > 1 ? maybe : calls, id);
+      for (const id of to) if (hasCode(symbols.get(id)!) || implementers.has(r.usr)) link(to.length > 1 || r.handed || (overloads.get(placeOf(r))?.size ?? 0) > 1 ? maybe : calls, id);
       if (r.kind === CONSTRUCTOR) {
         // In C++ the type isn't written where its constructor is called (`Oven oven(3)`), but is part of its id.
         const type = typesAt.get(`${r.line}:${r.column}`) ?? r.usr.slice(0, Math.max(0, r.usr.lastIndexOf('@F@')));

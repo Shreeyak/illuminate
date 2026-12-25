@@ -148,8 +148,9 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   hash of what was compiled in `~/.cache/illuminate/builds/<hash of the repo's path>/`, outside the repo so results can't
   arrive in a commit; deleting that folder only means building again. `factsFor` in `check.ts` adds it to the facts
   while the files on both ends of a call are still as compiled: a call only the compiler shows is confirmed with the
-  proof `compiler`, one it says goes elsewhere is not confirmed and says where, and a call to a protocol stays matched
-  by name, since which type runs isn't known until then. It rules a call out only when it says what is meant at every
+  proof `compiler`, one it says goes elsewhere is not confirmed and says where, and what the build leaves
+  open stays matched by name: a call to a protocol (which type runs isn't known until then), a C, C++ or Objective-C
+  function that is only handed over (`every(ring)`), and a call in a C++ template that could reach several overloads. It rules a call out only when it says what is meant at every
   place the caller writes that name, so not where `#if` left code out, in most macros, or in a template it hasn't worked
   out; and never a C++ constructor (`std::make_shared<Oven>(3)` names only the type), an Objective-C method (any class can
   have it), or anything in a file whose build failed (`partial`): the compiler indexes code with errors in it too, without
