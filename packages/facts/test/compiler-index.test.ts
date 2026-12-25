@@ -169,6 +169,9 @@ describe('the index of C, C++ and Objective-C', () => {
     const r = linked(files, [['a.m', { uses: [{ on: '[find() ring]', at: 'ring]', name: 'ring', usr: 'c:objc(cs)Till(im)ring', kind: 'method' }] }], ['b.m', { defines }]]);
     expect(r.facts['a.m']!.maybe).toEqual([{ from: 'a.m#open', to: 'b.m#LoudTill.ring' }]);
     expect(r.of('a.m').not).toEqual([]);
+    // So can a follower of a protocol written in Swift.
+    const swift = linked(files, [['a.m', { uses: [{ on: '[find() ring]', at: 'ring]', name: 'ring', usr: 'c:@M@Bakery@objc(pl)Rings(im)ring', kind: 'method' }] }], ['b.m', { defines }]]);
+    expect(swift.of('a.m').not).toEqual([]);
   });
 
   it('keeps apart functions of one name in two programs', () => {

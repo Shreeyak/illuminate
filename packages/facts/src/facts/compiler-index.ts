@@ -195,7 +195,7 @@ export function compiledCalls(index: CompilerIndex, facts: Readonly<Record<strin
      * message can run any class's method of that name: a subclass or a protocol's follower may have it in a category,
      * which the index doesn't tie to the method it stands in for.
      */
-    const leads = (n: Name) => !CALLABLE.has(n.kind) || (!n.usr.startsWith('c:objc(') && (declared(n.usr).length || !(unlisted.has(n.usr) || /^c:.*>/.test(n.usr))));
+    const leads = (n: Name) => !CALLABLE.has(n.kind) || (!/^c:objc\(|objc\(pl\)/.test(n.usr) && (declared(n.usr).length || !(unlisted.has(n.usr) || /^c:.*>/.test(n.usr))));
     const said = new Set([...f.definitions, ...f.declarations, ...f.references.filter(leads)].map((n) => f.at(n.line, n.column)));
     const everywhere = (caller: SymbolFact | undefined, to: string) => {
       const start = caller?.span.start ?? 0;
