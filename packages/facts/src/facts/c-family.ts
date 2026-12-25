@@ -162,7 +162,7 @@ function oneSide(source: string): string {
  * `BAKERY_PUBLIC(char *) name(int racks)` is a call.
  */
 const plainDeclarations = (source: string) =>
-  source.replace(/^([ \t]*(?:static\s+|extern\s+)?)([A-Z][A-Z0-9_]{3,}\s*\()([\w\s]*[a-z][\w\s]*\**\s*)\)(?=\s*\**\s*\w+\s*\([^;{]*[;{])/gm, (_m, before: string, macro: string, type: string) => `${before}${blank(macro)}${type} `).replace(new RegExp(String.raw`^[A-Z][A-Z0-9_]{3,}${ARGS}?[ \t]*$(?!\s*\{)`, 'gm'), blank).replace(new RegExp(String.raw`\b(class|struct|union)(\s+)([A-Z][A-Z0-9_]{3,}${ARGS}?)(?=\s+\w+\s*(?:final\s*)?[:{])`, 'g'), (_m, word: string, space: string, macro: string) => word + space + blank(macro));
+  source.replace(/^([ \t]*(?:static\s+|extern\s+)?)([A-Z][A-Z0-9_]{3,}\s*\()(?=[\w\s]*[a-z])([\w\s]*(?:\*[*\s]*)?)\)(?=\s*\**\s*\w+\s*\([^;{]{0,2000}[;{])/gm, (_m, before: string, macro: string, type: string) => `${before}${blank(macro)}${type} `).replace(new RegExp(String.raw`^[A-Z][A-Z0-9_]{3,}${ARGS}?[ \t]*$(?!\s*\{)`, 'gm'), blank).replace(new RegExp(String.raw`\b(class|struct|union)(\s+)([A-Z][A-Z0-9_]{3,}${ARGS}?)(?=\s+\w+\s*(?:final\s*)?[:{])`, 'g'), (_m, word: string, space: string, macro: string) => word + space + blank(macro));
 
 /** The source with what the grammar trips over blanked or swapped for something as long, so offsets stay. */
 const readable = (source: string) =>
@@ -170,7 +170,7 @@ const readable = (source: string) =>
     .replace(/\b(?:typedef\s+)?(?:NS|CF)_(?:CLOSED_|ERROR_)?(?:ENUM|OPTIONS)\((?:[^(),]*,)?\s*(\w*)\s*\)/g, (m, name: string) => { const at = m.lastIndexOf(name); return `${'enum'.padEnd(at)}${name}`.padEnd(m.length); })
     .replace(/\b(?:NS|CF)_(?:TYPED_|STRING_|EXTENSIBLE_)*ENUM\b/g, blank)
     .replace(new RegExp(String.raw`\b(?:__attribute__|__declspec|__asm__|alignas|_Alignas)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)`, 'g'), blank)
-    .replace(new RegExp(String.raw`\b(?:NS|CF|API|UI|FOUNDATION|UIKIT|OS|[A-Z]{2,})_?[A-Z0-9_]*(?:SWIFT_\w+|AVAILABLE|UNAVAILABLE|DEPRECATED|INITIALIZER|REQUIRES_SUPER|NOESCAPE|RETURNS_[A-Z_]+|RETAINED|SENDABLE|FORMAT_FUNCTION)[A-Z0-9_]*${ARGS}?`, 'g'), blank)
+    .replace(new RegExp(String.raw`\b[A-Z]{2}[A-Z0-9_]*(?:SWIFT_\w+|AVAILABLE|UNAVAILABLE|DEPRECATED|INITIALIZER|REQUIRES_SUPER|NOESCAPE|RETURNS_[A-Z_]+|RETAINED|SENDABLE|FORMAT_FUNCTION)[A-Z0-9_]*${ARGS}?`, 'g'), blank)
     .replace(/\b(?:nullable|nonnull|null_unspecified|__nullable|__nonnull|_Nullable|_Nonnull|_Null_unspecified|__kindof|__unused|__weak|__strong|__block|__autoreleasing|__unsafe_unretained|__bridge\w*|__covariant|__contravariant|__restrict(?:__)?|restrict|__extension__|__cdecl|__stdcall|WINAPI|CALLBACK|APIENTRY)\b/g, blank)
     .replace(new RegExp(String.raw`\b(?:[A-Z][A-Z0-9]*_)*(?:GUARDED_BY|LOCKS_REQUIRED|LOCKS_EXCLUDED|LOCK_RETURNED|LOCK_FUNCTION|SCOPED_LOCKABLE|LOCKABLE)${ARGS}?`, 'g'), blank)
     .replace(new RegExp(String.raw`\b(?!(?:EOF|NULL|TRUE|FALSE|BOOL)\b)[A-Z][A-Z0-9]*_(?:API|APIS|INLINE|EXPORT|EXPORTS|EXTERN|PUBLIC|NOEXCEPT|NODISCARD|CONSTEXPR[A-Z0-9_]*|CONSTEVAL|FUNC|ATTRIBUTE[A-Z_]*|ALWAYS_INLINE|FORCE_INLINE|NOINLINE|NORETURN)\b${ARGS}?`, 'g'), blank)
@@ -778,11 +778,10 @@ class Reader {
       this.objcClasses(functions, ivars);
     }
     // A type can be named one way on each side of an `#if`, and only one side may have been read.
+    const said = new Map<string, CType[]>();
+    for (const m of this.src.matchAll(/\busing\s+(\w+)\s*=([^;]+);/g)) { const to = typeText(m[2]!); if (to) said.set(m[1]!, [...said.get(m[1]!) ?? [], to]); }
     for (const a of [...this.out.aliases]) {
-      for (const m of this.src.matchAll(new RegExp(String.raw`\busing\s+${a.key.split('::').at(-1)!.replace(/\W/g, '\\$&')}\s*=([^;]+);`, 'g'))) {
-        const to = typeText(m[1]!);
-        if (to && to.path.join('::') !== a.to.path.join('::')) this.out.aliases.push({ ...a, to });
-      }
+      for (const to of said.get(a.key.split('::').at(-1)!) ?? []) if (to.path.join('::') !== a.to.path.join('::')) this.out.aliases.push({ ...a, to });
     }
     this.together();
     this.number();

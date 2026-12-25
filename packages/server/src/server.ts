@@ -150,7 +150,7 @@ class HttpError extends Error {
 export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const root = fs.realpathSync(o.root);
   // A saved map is checked as soon as it is opened, which can be before anything was mapped (and loaded them) here.
-  await initTreeSitter().catch((err: unknown) => console.error(`Only TypeScript and JavaScript files can be read:${err instanceof Error ? err.message : String(err)}`));
+  await initTreeSitter().catch((err: unknown) => console.error(`Only TypeScript and JavaScript files can be read: ${err instanceof Error ? err.message : String(err)}`));
   const agent = o.agent ?? sdkAgent;
   const token = o.token ?? crypto.randomBytes(18).toString('base64url');
   const viewerDir = o.viewerDir ?? DEFAULT_VIEWER;

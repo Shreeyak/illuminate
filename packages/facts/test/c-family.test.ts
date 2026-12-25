@@ -216,6 +216,12 @@ ${Array.from({ length: 5000 }, (_, i) => `  auto o${i + 1} = o${i}.add(1);\n`).j
     }
   });
 
+  it('doesn\'t settle on a function when the namespace of what it is given may have one too', () => {
+    const f = factsOf({ 'a.cc': 'namespace shop { struct Loaf {}; void bake(Loaf l, int n) {} void open(); }\nvoid bake(int a, int b) {}\nvoid open() {}\nvoid run() { shop::Loaf l; bake(l, 1); open(); }\n' }).facts;
+    expect(callsFrom(f, 'run')).toEqual(['#Loaf', '#open']);
+    expect(maybeFrom(f, 'run')).toEqual(['#bake(int,int)', '#bake']);
+  });
+
   it('tells a function from a struct of the same name', () => {
     const f = factsOf({ 'a.c': 'struct timer { int at; };\nint timer(int at) { return at; }\nint go(void) { struct timer t; return timer(3); }\n' }).facts;
     expect(callsFrom(f, 'go')).toEqual(['#timer', '#timer(int)']);
@@ -294,6 +300,18 @@ describe('what the grammar can\'t read by itself', () => {
     expect([f.parsed, callsFrom(f.facts, 'go')]).toEqual([true, ['#weigh']]);
     const files = { 'a.cc': '#include "b.h"\nvoid run() { info(); }\n', 'b.h': 'struct Card {};\nvoid info() {}\ninline void other() { using info = Card; info x; }\n' };
     expect(callsFrom(factsOf(files).facts, 'run')).toEqual(['b.h#info']);
+  });
+
+  it('takes no longer over a word, a sentence or a list that never ends than over any other text', () => {
+    const files = [
+      `NOTE(${'a word '.repeat(20_000)}\nint go(void) { return 1; }\n`, `char *genes = "${'ACGT'.repeat(20_000)}"; int x = = 1;\n`,
+      'BAKERY_ITEM(char *) loaf(int racks)\n'.repeat(4_000), Array.from({ length: 12_000 }, (_, i) => `using T${i} = S${i};\n`).join(''),
+    ];
+    for (const text of files) {
+      const started = Date.now();
+      factsOf({ 'a.hpp': text });
+      expect(Date.now() - started).toBeLessThan(5_000);
+    }
   });
 
   it('leaves a file alone that is too big or nested too deep to be written by hand', () => {

@@ -176,6 +176,8 @@ describe('a compile_commands.json', () => {
     const read = (...entries: object[]) => compileCommands(JSON.stringify(entries.map((e) => ({ directory: join(dir, 'out'), ...e })))).map((c) => [c.file.slice(dir.length + 1), ...c.args]);
     expect(read({ file: '../a.c', command: 'ccache /usr/bin/cc -DNAME=\\"till\\" "-I/a b" -I\'c d\' -MD -MF a.d -o a.o -c ../a.c' })).toEqual([['a.c', '-DNAME="till"', '-I/a b', '-Ic d', '../a.c']]);
     expect(read({ file: join(dir, 'b c.cc'), arguments: ['clang++-18', '-std=c++20', '-c', 'b c.cc', '-ob.o'] })).toEqual([['b c.cc', '--driver-mode=g++', '-std=c++20', 'b c.cc']]);
+    // What a Linux kernel or an autotools project says, and a file set apart from the options.
+    expect(read({ file: '../a.c', command: 'cc -Wp,-MMD,.a.o.d -Wp,-D_FORTIFY_SOURCE=2,-MD,a.d -Wp,-DX -Wall --write-dependencies --save-temps=obj -save-stats -c -o a.o -- ../a.c' })).toEqual([['a.c', '-Wp,-D_FORTIFY_SOURCE=2', '-Wp,-DX', '-Wall', '../a.c']]);
     // Once, however often it is listed; and not a file that isn't there.
     expect(read({ file: '../a.c', command: 'cc -c ../a.c -o 1.o' }, { file: '../a.c', command: 'cc -c ../a.c -o 2.o' }, { file: 'gone.c', command: 'cc -c gone.c' })).toEqual([['a.c', '../a.c']]);
     expect([compileCommands('{'), compileCommands('{}'), compileCommands('[null, {"file": 1}]')]).toEqual([[], [], []]);
@@ -266,7 +268,7 @@ describe.skipIf(!canBuild)('a real build', () => {
       'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\n',
       'burn.cc': '#include "oven.h"\nvoid burn(Oven& oven) { oven.heat(\'c\'); oven.explode(); }\n',
     }));
-    const list = ['oven.cc', 'bake.cc', 'burn.cc'].map((file) => ({ directory: root, file, command: `c++ -c ${file} -o ${file}.o` }));
+    const list = ['oven.cc', 'bake.cc', 'burn.cc'].map((file) => ({ directory: root, file, command: `c++ -Wp,-MMD,.${file}.d -c ${file} -o ${file}.o` }));
     put(root, { 'compile_commands.json': JSON.stringify(list) });
     const [build] = await realCompiler.builds(root);
     expect(build).toMatchObject({ path: 'compile_commands.json' });

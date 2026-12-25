@@ -8,8 +8,15 @@ export type CompileCommand = { /** Absolute, as it really is on disk. */ file: s
 
 /** Programs put in front of the compiler to share its work or its results. */
 const WRAPPER = /(?:^|\/)(?:ccache|sccache|distcc|icecc|gomacc)$/;
-const WRITES = /^(?:-c|-S|-M{1,2}|-MM?D|-MP|-MG|-save-temps.*|-o.+|-M[FTQJ].+)$/;
+const WRITES = /^(?:-c|-S|-M{1,2}|-MM?D|-MP|-MG|--?save-(?:temps|stats).*|--write-(?:user-)?dependencies|-fproc-stat-report.*|-o.+|-M[FTQJ].+)$/;
 const WRITES_NEXT = /^(?:-o|-M[FTQJ]|--serialize-diagnostics|-index-store-path|-index-unit-output-path)$/;
+
+/** Options for the preprocessor, `-Wp,-DHOT,-MD,oven.d`, without the file it would list the headers in. Null when that is all they say. */
+function preprocessor(word: string): string | null {
+  const said = word.split(',').slice(1);
+  for (let at = said.findIndex((s) => /^-MM?D$/.test(s)); at >= 0; at = said.findIndex((s) => /^-MM?D$/.test(s))) said.splice(at, 2);
+  return said.length ? `-Wp,${said.join(',')}` : null;
+}
 
 /** A command as a shell would split it. */
 function split(command: string): string[] {
@@ -41,8 +48,10 @@ export function compileCommands(text: string): CompileCommand[] {
     // `c++` reads a `.c` file as C++, which clang does only under that name.
     const args = /\+\+(?:-[\d.]+)?$/.test(compiler) ? ['--driver-mode=g++'] : [];
     for (let i = 0; i < words.length; i++) {
-      if (WRITES_NEXT.test(words[i]!)) i++;
-      else if (!WRITES.test(words[i]!)) args.push(words[i]!);
+      const word = words[i]!.startsWith('-Wp,') ? preprocessor(words[i]!) : words[i]!;
+      if (word === null || word === '--') continue; // after `--`, the options added to these would be read as files
+      if (WRITES_NEXT.test(word)) i++;
+      else if (!WRITES.test(word)) args.push(word);
     }
     out.set(`${e.directory}\n${args.join('\n')}`, { file, directory: e.directory, args });
   }

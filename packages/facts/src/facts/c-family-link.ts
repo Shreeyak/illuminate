@@ -445,6 +445,7 @@ export class CProject {
   /** Whether a name is a function's where a type can have it too: C lets the two share one, and `timer(3)` is then the call. */
   private isFunction(name: { path: string[]; root: boolean }, at: Place): boolean {
     this.reach(at.file);
+    this.around(at.file);
     for (const key of this.names(name.path, at, name.root)) {
       if (this.functions.get(key)?.some((x) => !x.f.owner && this.visible(x, at.file))) return true;
       if ([...this.classes.get(key) ?? [], ...this.aliases.get(key) ?? []].some((x) => this.seen(x.file, at.file))) return false;
@@ -470,6 +471,7 @@ export class CProject {
       return this.distinct(fits).length === 1 ? { sure: fits, maybe: [] } : { sure: [], maybe: fits };
     };
     this.reach(at.file);
+    this.around(at.file);
     if (e.k === 'message') {
       const on = this.value(e.to, at, pos);
       const all = this.everywhere(e.selector).filter((x) => x.f.owner);
@@ -516,7 +518,12 @@ export class CProject {
       if (owner && this.fieldOf(owner, own, at.file) !== undefined) return nothing;
     }
     const visible = (x: Fn) => this.visible(x, at.file);
-    const free = (list: Fn[]) => { const { sure, maybe } = settle(list, fit); return hidden ? { sure: [], maybe: [...sure, ...maybe] } : { sure, maybe }; };
+    const free = (list: Fn[]) => {
+      const { sure, maybe } = settle(list, fit);
+      // `bake(loaf)` is also looked for in the namespace of the type of `loaf`.
+      const others = fn.path.length > 1 || fn.root || !args || !sure.length ? [] : this.named.get(own)!.filter((x) => !x.f.owner && x.f.key !== sure[0]!.f.key && fit(x.f) && x.f.key.includes('::') && visible(x));
+      return hidden || others.length ? { sure: [], maybe: [...sure, ...maybe, ...others] } : { sure, maybe };
+    };
     for (const key of this.names(fn.path, at, fn.root)) {
       const list = (this.functions.get(key) ?? []).filter(visible);
       if (list.length) return free(list);
