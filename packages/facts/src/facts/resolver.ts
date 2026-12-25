@@ -46,9 +46,11 @@ export function createRepoResolver(rootIn: string): RepoResolver {
   const matcherFor = (dir: string) => {
     let m = matchers.get(dir);
     if (m === undefined) {
-      const ts = getTsconfig(dir, 'tsconfig.json', tsconfigCache as never);
-      const match = ts && ts.path.startsWith(root + path.sep) ? createPathsMatcher(ts) : null;
-      m = match ? { match, patterns: Object.keys(ts?.config.compilerOptions?.paths ?? {}) } : null;
+      try {
+        const ts = getTsconfig(dir, 'tsconfig.json', tsconfigCache as never);
+        const match = ts && ts.path.startsWith(root + path.sep) ? createPathsMatcher(ts) : null;
+        m = match ? { match, patterns: Object.keys(ts?.config.compilerOptions?.paths ?? {}) } : null;
+      } catch { m = null; } // it extends a package that isn't installed
       matchers.set(dir, m);
     }
     return m;

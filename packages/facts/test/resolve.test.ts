@@ -1,6 +1,6 @@
 // Module resolution with oxc-resolver over a monorepo fixture: tsconfig paths (with `extends`), workspace packages and
 // their exports/imports maps, `.js` → `.ts`, vendor ids, planned files, and a full scan through workspace barrels.
-import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,16 @@ describe('resolveSpecifier (oxc-resolver over the alias fixture)', () => {
     expect(r('apps/web/src/main.ts', 'fs')).toBe('vendor:node:fs');
     expect(r('apps/api/src/server.ts', '~/missing')).toBeNull(); // an alias that matches nothing is not a package
     expect(resolveImport('apps/web/src/main.ts', 'react', exists)).toBeNull(); // repo files only
+  });
+
+  it('reads a repo whose tsconfig extends a package that isn\'t installed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'illuminate-tsconfig-'));
+    try {
+      writeFileSync(join(dir, 'tsconfig.json'), '{ "extends": "@acme/not-installed/tsconfig.json", "compilerOptions": { "paths": { "~/*": ["./*"] } } }');
+      writeFileSync(join(dir, 'a.ts'), "import { b } from './b';\nimport { c } from '~/c';\nexport const a = b + c;\n");
+      writeFileSync(join(dir, 'b.ts'), 'export const b = 1;\n');
+      expect(scanRepoFacts(dir).fileFacts['a.ts']!.imports).toContainEqual({ to: 'b.ts', typeOnly: false });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('resolves planned files (not on disk yet) through relative paths and tsconfig paths', () => {
