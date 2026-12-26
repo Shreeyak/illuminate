@@ -543,11 +543,19 @@ class Reader {
         if (this.src[n.s - 1] !== '.' && !/^[$A-Z]/.test(name) && !this.isLocal(scope, name)) this.site(n, { k: 'id', name }, from, scope, true);
         return;
       }
+      case 'additive_expression': {
+        // A shader put together a line at a time: `"kernel void bake() {\n" + "}\n"`.
+        const flat = (x: N): N[] => (x.t === 'additive_expression' ? x.c.flatMap(flat) : [x]);
+        const pieces = this.usesMetal ? flat(n) : [];
+        if (!pieces.length || !pieces.every((x) => /_string_literal$/.test(x.t)) || !holdsMetal(this.text(n))) return this.children(n, from, scope);
+        this.out.shaders.push({ start: n.s, end: n.e, pieces: pieces.map((x) => ({ start: x.s, end: x.e })) });
+        return;
+      }
       case 'line_string_literal': case 'multi_line_string_literal': case 'raw_string_literal':
         if (this.usesMetal) {
           const name = /^"([A-Za-z_]\w*)"$/.exec(this.text(n))?.[1];
           if (name) this.out.names.push({ text: name, from });
-          else if (holdsMetal(this.text(n))) this.out.shaders.push({ start: n.s, end: n.e, raw: false });
+          else if (holdsMetal(this.text(n))) this.out.shaders.push({ start: n.s, end: n.e, pieces: [{ start: n.s, end: n.e }] });
         }
         if (/\b(?:INSERT|UPDATE|DELETE|MERGE|SELECT|WITH|REPLACE)\b/.test(this.text(n))) this.out.strings.push({ text: this.text(n).replace(/^#*"+|"+#*$/g, ''), from });
         return this.children(n, from, scope);

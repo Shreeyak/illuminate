@@ -1,14 +1,14 @@
 // Asking the compiler: only the person's click starts a build, one at a time, and stopping illuminate stops it. Those use
 // a scripted compiler. The last tests build tiny projects for real, where there is a Swift toolchain.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import WebSocket from 'ws';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { check, parseMap, readCompiled, saveCompiled } from '@illuminate/core';
+import { check, compilerDir, parseMap, readCompiled, saveCompiled } from '@illuminate/core';
 import { compileCommands } from '../src/compile-commands';
 import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
-import { includeDirs } from '../src/metal-shaders';
+import { includesIn } from '../src/metal-shaders';
 import { startServer, type CompilerState, type IlluminateServer, type ServerEvent, type ServerOptions } from '../src/server';
 import { cleanup, copyBakery, copyCareApp, waitFor } from './helpers';
 
@@ -145,6 +145,15 @@ describe('building from the page', () => {
     }
   });
 
+  it('offers no build that leaves Swift out for Swift code beside a shader', async () => {
+    const cmake = { path: 'CMakeLists.txt', label: 'The CMake project', command: 'cmake', cOnly: true as const };
+    const root = put(copyBakery('c'), { 'App.swift': 'func a() {}\n', 'gpu/oven.metal': 'kernel void bake() {}\n' });
+    const cite = [{ file: 'App.swift', line: 1, text: 'func a' }, { file: 'gpu/oven.metal', line: 1, text: 'kernel void' }];
+    const node = (id: string) => ({ id, area: 'a', name: id, evidence: cite });
+    put(root, { '.illuminate/maps/m.json': JSON.stringify({ meta, map: { version: 1, question: 'q', areas: [{ id: 'a', label: 'A' }], nodes: [node('x'), node('y')], edges: [{ id: 'e', from: 'x', to: 'y', kind: 'then', label: 'then', evidence: cite }], absences: [], tour: [] } }) });
+    expect((await (await start({ compiler: { ...heldCompiler().compiler, builds: async () => [cmake, SHADERS] } }, root)).state())!.builds).toEqual([SHADERS]);
+  });
+
   it('keeps how the Metal compiler ended apart from how the app\'s build did, after a restart too', async () => {
     const held = heldCompiler();
     const root = put(copyBakery(), { 'Oven.swift': 'let source = "#include <metal_stdlib>"\n' });
@@ -255,7 +264,27 @@ it('looks for a shader\'s includes where the repo has them, through what they in
     'lib/shared/heat.h': '#include "units.h"\n',
     'units/units.h': '',
   });
-  expect(includeDirs(root, ['gpu/oven.metal'])).toEqual(['lib/', 'units/']);
+  expect(includesIn(root)('gpu/oven.metal')).toEqual({ dirs: ['lib/', 'units/'], files: new Set(['gpu/oven.metal', 'gpu/beside.h', 'lib/shared/heat.h', 'units/units.h']), sure: true, outside: false });
+});
+
+it('knows when another file could be the one a shader includes', () => {
+  const root = put(temp(), {
+    'one/oven.metal': '#include "heat.h"\n', 'one/inc/heat.h': '', 'two/inc/heat.h': '',
+    'far.metal': '#include "heat.h"\n', 'macro.metal': '#define HEAT "one/inc/heat.h"\n#include HEAT\n',
+  });
+  const includes = includesIn(root);
+  expect(includes('one/oven.metal')).toMatchObject({ dirs: ['one/inc/'], sure: true });
+  expect([includes('far.metal').sure, includes('macro.metal').sure]).toEqual([false, false]);
+});
+
+it('gives the Metal compiler no shader that leads out of the repo or to a secret file', () => {
+  const out = put(temp(), { 'plain.h': 'token\n' });
+  const root = put(temp(), {
+    '.env': 'KEY=1\n', 'gpu/away.metal': `#include "../../${basename(out)}/plain.h"\n`, 'gpu/key.metal': '#include "../.env"\n', 'gpu/link.metal': '#include "link.h"\n', 'gpu/fine.metal': '#include <metal_stdlib>\n',
+  });
+  symlinkSync(join(out, 'plain.h'), join(root, 'gpu/link.h'));
+  const includes = includesIn(root);
+  expect(['away', 'key', 'link', 'fine'].map((f) => includes(`gpu/${f}.metal`).outside)).toEqual([true, true, true, false]);
 });
 
 // Asked the way illuminate asks: on a Mac without developer tools, running `swift` would open a window offering them.
@@ -349,8 +378,8 @@ describe.skipIf(!canBuild)('a real build', () => {
     saveCompiled(root, app);
     expect(await realCompiler.builds(root)).toEqual([SHADERS]);
     const r = await realCompiler.compile(root, SHADERS);
-    expect(r).toMatchObject({ covered: 3, total: 3 });
-    expect(r.error).toContain('gpu/burnt.metal');
+    expect(r).toMatchObject({ covered: 2, total: 3 });
+    expect(r.error).toContain('gpu/burnt.metal:3: error');
     expect(r.error).not.toContain(root);
     const { files, shaders } = readCompiled(root)!;
     expect(files).toEqual(app);
@@ -369,6 +398,45 @@ describe.skipIf(!canBuild)('a real build', () => {
     put(root, { 'gpu/burnt.metal': '#include <metal_stdlib>\n', 'Part.swift': 'let part = """\nkernel void cool(device Tray *o [[buffer(0)]]) { chill(o); }\n"""\n' });
     expect((await realCompiler.compile(root, SHADERS)).error).toBeNull();
     expect(readCompiled(root)!.shaders!['Part.swift']!.partial).toBe(true);
+  }, 60_000);
+
+  it.skipIf(!canRead)('says of a shader only what holds for the one the app runs', async () => {
+    const two = 'float heat(float x) { return x; }\nfloat heat(int x) { return 1; }\n';
+    const top = '#include <metal_stdlib>\nusing namespace metal;\n';
+    const bake = (arg: string) => `kernel void bake(device float *o [[buffer(0)]]) { o[0] = heat(${arg}); }\n`;
+    const root = put(temp(), {
+      // Each has a header of its own by the same name.
+      'a/oven.metal': `${top}#include "Shared.h"\n${bake('1')}`, 'a/inc/Shared.h': 'inline float heat(float x) { return x; }\n',
+      'b/oven.metal': `${top}#include "Shared.h"\n${bake('1')}`, 'b/inc/Shared.h': 'inline float heat(int x) { return 1; }\n',
+      // What is filled in could be of either type.
+      'Filled.swift': `import Metal\nlet source = """\n${top}${two}${bake('\\(heat)')}"""\n`,
+      // Without what the project defines, only one of the two is seen.
+      'half.metal': `${top}#ifdef HALF\ntypedef half real;\n#else\ntypedef float real;\n#endif\nfloat warm(half x) { return x; }\nfloat warm(float x) { return x; }\nkernel void bake(device float *o [[buffer(0)]]) { o[0] = warm(real(1)); }\n`,
+      // Metal of its own, and more in a string.
+      'Ink.h': `${top}#ifdef __METAL_VERSION__\ninline float air(float x) { return x; }\ninline float air(int x) { return 1; }\ninline float dry() { return air(1); }\n#else\nstatic const char *ink = R"(\n${top}${two}${bake('1')})";\n#endif\n`,
+      'ink.metal': '#include "Ink.h"\nkernel void wet(device float *o [[buffer(0)]]) { o[0] = dry(); }\n',
+    });
+    const [one, other] = await Promise.all([realCompiler.compile(root, SHADERS), realCompiler.compile(root, SHADERS)]);
+    expect(one).toEqual(other);
+    expect(one.error).toBeNull();
+    const { shaders } = readCompiled(root)!;
+    expect(shaders!['b/oven.metal']!.calls).toEqual([{ from: 'b/oven.metal#bake', to: 'b/inc/Shared.h#heat' }]);
+    expect(shaders!['Filled.swift']).toMatchObject({ calls: [], maybe: [] });
+    expect(Object.values(shaders!).flatMap((f) => f.not)).toEqual([]);
+    expect(shaders!['Ink.h']!.calls.map((c) => c.from).sort()).toEqual(['Ink.h#bake', 'Ink.h#dry']);
+    expect(readdirSync(compilerDir(root)).filter((f) => f.startsWith('metal-'))).toEqual([]);
+  }, 60_000);
+
+  it.skipIf(!canRead)('tells where an error is in the code, and nothing of files that aren\'t the repo\'s', async () => {
+    const out = put(temp(), { 'plain.h': 'token;\n' });
+    const root = put(temp(), {
+      'Oven.m': '// metal\nNSString *k = @"#include <metal_stdlib>\\n"\n"using namespace metal;\\n\\n"\n"kernel void bake(device float *o [[buffer(0)]]) {\\n"\n"\\to[0] = nothing(1);\\n}\\n";\n',
+      'away.metal': `#define AWAY "../${basename(out)}/plain.h"\n#include AWAY\n`, 'out.metal': `#include "../${basename(out)}/plain.h"\n`,
+    });
+    const { error } = await realCompiler.compile(root, SHADERS);
+    expect(error).toContain('Oven.m:5: error: use of undeclared identifier \'nothing\'');
+    expect(error).toContain('Not read, since they include a secret file or one outside the project: out.metal');
+    expect(error).not.toContain('token');
   }, 60_000);
 
   it('can be stopped', async () => {

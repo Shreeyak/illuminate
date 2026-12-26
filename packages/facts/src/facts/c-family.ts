@@ -749,10 +749,7 @@ class Reader {
         if (this.usesMetal) {
           const name = /^([A-Za-z_]\w*)"$/.exec(text)?.[1];
           if (name) this.out.names.push({ text: name, from });
-          else if (holdsMetal(text)) {
-            const raw = /^(?:u8|[LuU])?R"([^(]*)\(/.exec(this.text(n));
-            this.out.shaders.push(raw ? { start: n.s + raw[0].length, end: n.e - raw[1]!.length - 2, raw: true } : { start: n.s, end: n.e, raw: false });
-          }
+          else if (holdsMetal(text)) this.out.shaders.push({ start: n.s, end: n.e, pieces: (n.t === 'concatenated_string' ? n.c : [n]).map((c) => ({ start: c.s, end: c.e })) });
         }
         if (/\b(?:INSERT|UPDATE|DELETE|MERGE|REPLACE|SELECT|WITH)\b/.test(text)) this.out.strings.push({ text, from });
         return;
@@ -881,7 +878,7 @@ export function readC(path: string, source: string, parser: Parser, hash = hashT
   };
   if (source.length <= MAX_SIZE) {
     try {
-      const text = plainDeclarations(plainEntries(isShader ? plainSpaces(source) : source));
+      const text = plainDeclarations(isShader ? plainEntries(plainSpaces(source)) : source);
       let best = attempt(text);
       if (best?.unread) {
         const again = attempt(readable(text));

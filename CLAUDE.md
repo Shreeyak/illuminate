@@ -147,14 +147,16 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   is a symbol of the file it is in (`SymbolFact.metal`). Metal and the app's code never call each other, so they are
   linked apart: a shader in a string sees only itself. What ties the two is a string with the shader's name
   (`makeFunction(name: "bake")`, or the app's own `pipeline("bake")`): a `maybe` marked `shader`, confirmed with the
-  proof `name` when the cited line has the name. Of several shaders with one name, the one in the same file is meant,
-  else in what it includes, else the nearest. `metal-slots.ts` compares the buffer, texture, sampler and threadgroup
-  numbers the app sets on an encoder with the shader's own (`[[buffer(1)]]`), and says nothing where the code leaves a
-  doubt (a number worked out as it runs, an encoder handed to code that sets more, a pipeline that could be either of
-  two). A difference is a likely bug in the code, not in the map: it is shown in the arrow's bubble and told to Claude,
-  and changes no status. Kernels made by macros aren't read. Compared with the Metal compiler on MetalPetal: every one
-  of its 298 shader functions is read, and of the 481 calls linked between shaders the compiler shows 470, contradicts
-  none, and says nothing of 11 (a struct made without a value).
+  proof `name` when the cited line has the name in quotes. Of several shaders with one name, the one in the same file is
+  meant, else in what it includes, else the nearest. `metal-slots.ts` finds the buffer, texture, sampler and threadgroup
+  numbers a shader uses (`[[buffer(1)]]`) that the app never sets on the encoder that runs it. That is a likely bug in the
+  code, not in the map: it is shown in the arrow's bubble and told to Claude, and changes no status. A false alarm is worse
+  than silence there, so it goes by what it knows: every mention of the pipeline in the file has to be one of a few plain
+  kinds (`Holders`), every number written out, and everything done with the encoder one of Metal's own methods. Anywhere
+  else it says nothing. Add to those kinds only what can't mean something else. A number that is set and the shader
+  doesn't have does no harm, and is only told beside one that is missing. Kernels made by macros aren't read. Compared
+  with the Metal compiler on MetalPetal: every one of its 298 shader functions is read. Of the 481 calls linked between
+  shaders, the compiler confirms 470, contradicts none and says nothing about 11 (a struct made without a value).
 - **The compiler** (`server/src/compiler.ts`, `compile-commands.ts`, `compiler-index-reader.ts`,
   `facts/src/facts/compiler-index.ts`, `core/src/compiled.ts`, `viewer/src/compiler-card.tsx`): optional, for Swift, C, C++
   and Objective-C calls the code alone can't settle. An arrow the checker marks `askCompiler` offers it in its bubble,
@@ -184,7 +186,12 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   folder, and runs nothing of the project. What it says is saved apart (`shaders` in `calls.json`), since the app's build
   says nothing of the shaders in the same file, and settles only calls from one shader to another
   (`askCompiler: 'metal'`): no compiler knows which shader a name in quotes means. `illume compile` runs it after the
-  app's build. A string that is only part of a shader doesn't compile by itself, which isn't reported as an error.
+  app's build, unless `--project` or `--scheme` picks one. It reads shaders without what the project's build sets, so it
+  confirms calls and never rules one out (`not` is empty), and nothing is saved of a shader whose `#include` could mean
+  another file or that Swift fills in as it runs (`\(size)`). A shader that includes a file outside the repo or a secret
+  one isn't given to it; where a macro says which file, that can't be told beforehand, so nothing is saved of it and no
+  error in a file that isn't the repo's is shown. Errors in a string with no `#include <metal_…>` aren't reported: it is usually a part that the app
+  puts together with others.
 - **Make** (`server/src/maker.ts`): `headStart` (a `@illuminate/facts` scan, `hints.ts`) seeds the prompt, including every
   function name by file exactly as the checker knows it (`symbolIndex`) → `Agent` returns JSON against `MAP_SCHEMA` →
   `parseMap` → `check`. Unconfirmed claims get up to two repair rounds on the same session that return only changes

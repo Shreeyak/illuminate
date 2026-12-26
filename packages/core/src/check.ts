@@ -65,7 +65,7 @@ export type ClaimCheck = {
    * With `shader`: where the caller's file runs that function and the numbers it sets (`buffer 1`) aren't the ones the
    * function has. A likely bug in the code, not in the map, so it changes nothing about the arrow's status.
    */
-  slots?: { file: string; line: number; extra: string[]; unset: string[] }[];
+  slots?: { file: string; line: number; /** The function that runs it. */ in: string; extra: string[]; unset: string[] }[];
 };
 /** What a map of a change is compared with. `commit` is null when `ref` names no commit in this repo. */
 export type SinceCheck = { ref: string; commit: string | null; date: string | null; subject: string | null };
@@ -311,7 +311,7 @@ function checkGone(cmp: Compare | null, at: (side: Side) => ClaimCheck, stillThe
   const was = at(cmp.base);
   if (was.status !== 'confirmed') return fail(was.evidence, was.reasons.map((r) => `in the code as it was: ${r}`));
   if (stillThere(cmp.base)) return fail(was.evidence, ['it is still in the code, so it wasn\'t removed (drop `removed`)']);
-  const { askCompiler: _, ...then } = was; // a build now says nothing about the code then
+  const { askCompiler: _, slots: __, ...then } = was; // a build now says nothing about the code then, nor is a bug in it one now
   return { ...then, change: { kind: 'removed' } };
 }
 
@@ -416,10 +416,12 @@ function factBacked(e: MapEdge, byId: ReadonlyMap<string, MapNode>): boolean {
 
 function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cmp: Compare | null, window: number): ClaimCheck {
   const proofIn = (side: Side) => (factBacked(e, byId) ? checkEdgeNow({ ...e, evidence: [] }, byId, side.repo, side.facts, window).proof : null);
-  const inFacts = (side: Side) => proofIn(side) !== null;
+  const may = (side: Side) => factBacked(e, byId) && e.kind === 'calls' && mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!);
+  // A shader's name in quotes is there or it isn't, and which shader it means can change while its line stays the same.
+  const inFacts = (side: Side) => proofIn(side) !== null || may(side) === 'shader';
   // A call matched by name in either version goes by its lines: the facts can lose or find one that hasn't changed. So
   // does one that only the compiler shows, since it compiled one version of the code and not the other.
-  const byLines = (side: Side) => !factBacked(e, byId) || proofIn(side) === 'compiler' || (e.kind === 'calls' && !!mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
+  const byLines = (side: Side) => !factBacked(e, byId) || proofIn(side) === 'compiler' || may(side) === 'call';
   if (e.removed) {
     // Gone when the facts no longer show it, or (for an arrow only its lines prove) when a line it cites has gone.
     const stillThere = (base: Side) => inFacts(now) || ((byLines(now) || byLines(base)) && e.evidence.every((x) => hasLine(now, x.file, x.text)));
@@ -443,15 +445,17 @@ function mayCall(facts: Facts, from: string, to: string): false | 'call' | 'shad
   return !!found.length && (found.every((m) => m.shader) ? 'shader' : 'call');
 }
 
-/** Whether a line cited in the caller's code has a word that a call to that function is written with, or a shader's name. */
+/** Whether a line cited in the caller's code has a word that a call to that function is written with, or a shader's name in quotes. */
 function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string, shader: boolean): boolean {
   const files = facts.partsOf(from).map(fileOf);
   const isSwift = (file: string) => file.endsWith('.swift');
   const names = calledAs(to);
-  const across = !shader && files.some(isSwift) !== isSwift(fileOf(to)); // each language writes the other's names its own way
+  const across = files.some(isSwift) !== isSwift(fileOf(to)); // each language writes the other's names its own way
   return evidence.some((x) => {
     if (!files.includes(x.file) || x.foundAt === null) return false;
-    const words = repo.text(x.file)?.split('\n')[x.foundAt - 1]?.split(/[^\p{L}\p{N}_]+/u) ?? [];
+    const line = repo.text(x.file)?.split('\n')[x.foundAt - 1] ?? '';
+    if (shader) return names.some((n) => line.includes(`"${n}"`));
+    const words = line.split(/[^\p{L}\p{N}_]+/u);
     return names.some((n) => words.includes(n)) || (across && words.some((w) => namesAcross(w, to)));
   });
 }
@@ -487,10 +491,12 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler. Nor is
     // there between the app's code and a shader: no compiler knows which one a string names.
     const [inMetal, toMetal] = [facts.bodyOf(from.symbol), reaches[1]!].map((id) => !!facts.get(fileOf(id))?.symbols.find((s) => s.id === id)?.metal);
-    const ask = inMetal === toMetal && (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile, inMetal!);
+    // A shader can also call into a header written for both, which isn't Metal by itself.
+    const ask = (inMetal === toMetal || (inMetal && !!may)) && (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile, inMetal!);
     const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: inMetal ? 'metal' as const : true as const }), ...(may === 'shader' && proof === 'name' && { shader: true as const }) });
     if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol, may === 'shader')) {
-      const slots = may === 'shader' ? (facts.get(fromFile)?.slots ?? []).filter((s) => reaches.includes(s.shader)).map(({ line, extra, unset }) => ({ file: fromFile, line, extra, unset })) : [];
+      const files = may === 'shader' ? [...new Set(facts.partsOf(from.symbol).map(fileOf))] : [];
+      const slots = files.flatMap((file) => (facts.get(file)?.slots ?? []).filter((s) => reaches.includes(s.shader)).map(({ shader: _, ...s }) => ({ file, ...s })));
       return { ...unsure('name'), ...(slots.length && { slots }) };
     }
     reasons.push(may === 'shader' ? `the cited lines don't name the shader ${to.symbol}; cite the line in ${from.symbol} with its name in quotes` : may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);

@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { openBrowser } from './browser';
 import { check, initTreeSitterForChecks, parseMap } from './cli-support';
-import { realCompiler } from './compiler';
+import { SHADERS, realCompiler } from './compiler';
 import { startServer } from './server';
 import { createStore } from './store';
 import { checkForUpdate, updateMessage } from './updates';
@@ -106,10 +106,12 @@ async function main() {
 
   if (args.command === 'compile') {
     const all = await realCompiler.builds(args.repo);
+    // Asked for by name, it says itself what it is missing.
+    if (args.project === SHADERS.path && !all.some((b) => b.metal)) all.push(SHADERS);
     if (!all.length) throw new Error('Nothing to build: this needs a Swift package, an Xcode project with a shared scheme, a CMake project (and CMake), a compile_commands.json or Metal shaders (and Xcode\'s Metal compiler) in the repo, and a Swift toolchain, whose clang reads C, C++ and Objective-C (Xcode, or swift.org\'s on Linux).');
     const project = args.project === undefined ? undefined : path.relative(args.repo, path.resolve(args.repo, args.project));
     const what = all.find((b) => (project === undefined || b.path === project) && (args.scheme === undefined || b.scheme === args.scheme));
-    if (!what) throw new Error(`There is no such project or scheme here. What can be built:\n${all.map((b) => `  ${b.command}`).join('\n')}`);
+    if (!what) throw new Error(`There is no such project or scheme here. What can be built:\n${all.map((b) => `  --project '${b.path || '.'}'${b.scheme ? ` --scheme '${b.scheme}'` : ''}  (${b.label})`).join('\n')}`);
     // The shaders are read as well, unless one thing was picked: it takes seconds, and no build of the app covers those in strings.
     const list = [what, ...(project === undefined && args.scheme === undefined ? all.filter((b) => b.metal && b !== what) : [])];
     const others = all.filter((b) => !list.includes(b));
@@ -122,7 +124,7 @@ async function main() {
       const { covered, total, error } = await realCompiler.compile(args.repo, b, { signal: stopped.signal, onProgress: (text) => console.log(`  ${text}`) });
       console.log(`The compiler has been through ${covered} of ${total} files. Maps use what it found the next time they are checked.`);
       if (error) console.error(`\n${error}`);
-      if (error) process.exitCode = 1;
+      if (error && !b.metal) process.exitCode = 1; // a shader that can't be read by itself is no failed build
     }
     return;
   }

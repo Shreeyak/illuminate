@@ -11,11 +11,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
-import { compilerDir, readCompiled, saveCompiled, withEarlier } from '@illuminate/core';
+import { compilerDir, isSecretPath, readCompiled, saveCompiled, withEarlier } from '@illuminate/core';
 import { compiledCalls, hashText, initTreeSitter, isCompiled, isMetal, listRepoFiles, parseCompilerIndex, scanRepoFacts, type CompiledCalls } from '@illuminate/facts';
 import { compileCommands, type CompileCommand } from './compile-commands';
 import { INDEX_READER } from './compiler-index-reader';
-import { callsInStrings, hasShaders, includeDirs, shadersIn } from './metal-shaders';
+import { callsInStrings, hasShaders, includesIn, shaderErrors, shadersIn } from './metal-shaders';
 
 const exec = promisify(execFile);
 
@@ -331,7 +331,7 @@ async function readIndex(tools: Toolchain, store: string, root: string, signal?:
   const cache = path.join(path.dirname(compilerDir(root)), `reader-${hashText(`${INDEX_READER}\n${tools.clang}\n${process.arch}`)}`);
   if (!fs.existsSync(cache)) {
     fs.mkdirSync(path.dirname(cache), { recursive: true });
-    const tmp = `${cache}.${process.pid}`;
+    const tmp = `${cache}.${crypto.randomUUID()}`;
     const sdk = await sdkRoot();
     const made = await run(tools.clang, ['-O1', '-x', 'c', '-', '-o', tmp, ...(sdk ? ['-isysroot', sdk] : ['-ldl'])], { cwd: path.dirname(cache), input: INDEX_READER, signal });
     if (made.code) throw new Error(`The program that reads the compiler's index couldn't be built:\n${errorOf(made.lines)}`);
@@ -391,47 +391,71 @@ async function compileShaders(root: string, o: { signal?: AbortSignal; onProgres
   const before = new Map(listRepoFiles(root).filter(isCompiled).map((f) => [f, hashText(readText(path.join(root, f)))]));
   const { files, strings } = shadersIn(root);
   const all = unique([...files, ...strings.map((s) => s.file)]);
-  const out = path.join(compilerDir(root), 'build-metal');
-  // Each string in a folder of its own: a file can have several.
-  fs.rmSync(path.join(out, 'strings'), { recursive: true, force: true });
-  fs.mkdirSync(path.join(out, 'strings'), { recursive: true });
-  const written = fs.realpathSync(path.join(out, 'strings')); // as the index will name it
-  strings.forEach((s, i) => {
-    const to = path.join(written, String(i), s.file);
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, s.text);
-  });
-  const dirs = includeDirs(root, files).flatMap((d) => ['-I', path.join(root, d)]);
-  const command = (dir: string, file: string): CompileCommand => ({ file: path.join(dir, file), directory: dir, args: ['-x', 'metal', path.join(dir, file), ...dirs] });
-  const read = async (dir: string, list: readonly string[], to: string) => {
-    if (!list.length) return { done: { code: 0, lines: [] }, clean: new Set<string>(), index: parseCompilerIndex('', dir) };
-    // Read for the Mac, and what that can't take for an iPhone: a few features are only on one of them.
-    const { store, done, clean } = await readEach(dir, list.map((f) => command(dir, f)), metal, path.join(out, to), { signal: o.signal, onLine: (line) => o.onProgress?.(buildStep(line) ?? line) }, ['-target', 'air64-apple-ios18.0']);
-    return { done, clean: clean!, index: parseCompilerIndex(fs.existsSync(store) ? await readIndex(tools, store, dir, o.signal) : '', dir) };
-  };
-  const inFiles = await read(root, files, 'files');
-  const inStrings = await read(written, strings.map((s, i) => `${i}/${s.file}`), 'in-strings');
+  if (!all.length) return { covered: 0, total: 0, error: 'There are no Metal shaders here.' };
+  const includes = includesIn(root);
+  const [ofFiles, ofStrings] = [new Map(files.map((f) => [f, includes(f)])), strings.map((s) => includes(s.file, s.text))];
+  fs.mkdirSync(compilerDir(root), { recursive: true });
+  // A folder of its own, as another illuminate can be doing the same. As the index will name it.
+  const out = fs.realpathSync(fs.mkdtempSync(path.join(compilerDir(root), 'metal-')));
+  try {
+    // Each string in a folder of its own: a file can have several.
+    const written = path.join(out, 'strings');
+    const copyOf = (i: number) => `${i}/${strings[i]!.file}`;
+    strings.forEach((s, i) => {
+      const to = path.join(written, copyOf(i));
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, s.text);
+    });
+    const read = async (dir: string, list: readonly { file: string; dirs: readonly string[] }[], to: string) => {
+      if (!list.length) return { done: { code: 0, lines: [] }, clean: new Set<string>(), index: parseCompilerIndex('', dir) };
+      const commands = list.map(({ file, dirs }): CompileCommand => ({ file: path.join(dir, file), directory: dir, args: ['-x', 'metal', path.join(dir, file), ...dirs.flatMap((d) => ['-I', path.join(root, d)])] }));
+      // Read for the Mac, and what that can't take for an iPhone: a few features are only on one of them.
+      const { store, done, clean } = await readEach(dir, commands, metal, path.join(out, to), { signal: o.signal, onLine: (line) => o.onProgress?.(buildStep(line) ?? line) }, ['-target', 'air64-apple-ios18.0']);
+      return { done, clean: clean!, index: parseCompilerIndex(fs.existsSync(store) ? await readIndex(tools, store, dir, o.signal) : '', dir) };
+    };
+    const inFiles = await read(root, files.flatMap((file) => (ofFiles.get(file)!.outside ? [] : [{ file, dirs: ofFiles.get(file)!.dirs }])), 'files');
+    const inStrings = await read(written, strings.flatMap((_, i) => (ofStrings[i]!.outside ? [] : [{ file: copyOf(i), dirs: ofStrings[i]!.dirs }])), 'in-strings');
 
-  o.onProgress?.('Reading what the compiler found');
-  const facts = Object.fromEntries(Object.entries(scanRepoFacts(root).fileFacts).filter(([f, own]) => before.get(f) === own.hash));
-  const found: CompiledCalls = compiledCalls({ ...inFiles.index, files: inFiles.index.files.filter((f) => facts[f.path]) }, facts, (f) => readText(path.join(root, f)));
-  if (inFiles.done.code) for (const [f, file] of Object.entries(found)) if (!inFiles.clean.has(f)) file.partial = true;
-  Object.assign(found, callsInStrings(strings.map((shader, i) => {
-    const at = `${i}/${shader.file}`;
-    return { shader, index: inStrings.index.files.find((f) => f.path === at) ?? null, clean: inStrings.clean.has(at) };
-  }), facts));
-  const saved = readCompiled(root);
-  const shaders = withEarlier(found, saved?.shaders ?? {}, (f) => facts[f]?.hash);
-  if (Object.keys(shaders).length) saveCompiled(root, saved?.files ?? {}, shaders);
-  // Said about the file in the repo, not the copy that was read. A string that includes nothing is a part the app puts
-  // together with others before it compiles them, so errors in it by itself are none of the project's.
-  const lines = [
-    ...inFiles.done.lines.map((l) => l.replace(`${root}/`, '')),
-    ...inStrings.done.lines.flatMap((l) => {
-      const [, i, said] = l.startsWith(`${written}/`) ? /^(\d+)\/(.*)$/s.exec(l.slice(written.length + 1)) ?? [] : [];
-      return said && strings[Number(i)]!.text.includes('<metal_') ? [said] : [];
-    }),
-  ];
-  const error = lines.length ? errorOf(lines) : all.length ? null : 'There are no Metal shaders here.';
-  return { covered: all.filter((f) => shaders[f]).length, total: all.length, error };
+    o.onProgress?.('Reading what the compiler found');
+    const facts = Object.fromEntries(Object.entries(scanRepoFacts(root).fileFacts).filter(([f, own]) => before.get(f) === own.hash));
+    const found: CompiledCalls = compiledCalls({ ...inFiles.index, files: inFiles.index.files.filter((f) => facts[f.path]) }, facts, (f) => readText(path.join(root, f)));
+    if (inFiles.done.code) for (const [f, file] of Object.entries(found)) if (!inFiles.clean.has(f)) file.partial = true;
+    // Where another header could be the one meant, what the compiler found may not be what the project's build does.
+    for (const f of new Set([...ofFiles.values()].flatMap((i) => (i.sure ? [] : [...i.files])))) if (found[f]) Object.assign(found[f], { calls: [], maybe: [] });
+    for (const file of Object.values(found)) file.not = [];
+    for (const [f, file] of Object.entries(callsInStrings(strings.map((shader, i) => {
+      return { shader, index: inStrings.index.files.find((f) => f.path === copyOf(i)) ?? null, clean: inStrings.clean.has(copyOf(i)), sure: !shader.filled && ofStrings[i]!.sure };
+    }), facts))) {
+      const own = found[f]; // a header can have both
+      found[f] = own ? { ...file, calls: [...own.calls, ...file.calls], maybe: [...own.maybe, ...file.maybe], ...((own.partial || file.partial) && { partial: true }) } : file;
+    }
+    const saved = readCompiled(root);
+    const shaders = withEarlier(found, saved?.shaders ?? {}, (f) => facts[f]?.hash);
+    if (Object.keys(shaders).length) saveCompiled(root, saved?.files ?? {}, shaders);
+
+    // Told of the file in the repo, not the copy that was read, and only of the repo's own. A string that includes nothing
+    // is a part the app puts together with others, and one that is filled in as it runs isn't whole here either.
+    const known = new Set(listRepoFiles(root).filter((f) => !isSecretPath(f)));
+    const inRepo = (file: string) => { const f = path.relative(root, path.resolve(root, file)); return known.has(f) ? f : null; };
+    const errors = unique([
+      ...shaderErrors(inFiles.done.lines, (file, line) => { const f = inRepo(file); return f ? { file: f, line } : null; }),
+      ...shaderErrors(inStrings.done.lines, (file, line, column) => {
+        const [, i] = file.startsWith(`${written}/`) ? /^(\d+)\//.exec(file.slice(written.length + 1)) ?? [] : [];
+        if (!i) { const f = inRepo(file); return f ? { file: f, line } : null; }
+        const s = strings[Number(i)]!;
+        if (s.filled || !s.text.includes('<metal_')) return null;
+        // An escape for a new line makes one here and none in the code.
+        const place = s.text.split('\n').slice(0, line - 1).reduce((sum, l) => sum + l.length + 1, 0) + column - 1;
+        return { file: s.file, line: readText(path.join(root, s.file)).slice(0, place).split('\n').length };
+      }),
+    ]);
+    const outside = unique([...files.filter((f) => ofFiles.get(f)!.outside), ...strings.flatMap((s, i) => (ofStrings[i]!.outside ? [s.file] : []))]);
+    const error = [
+      ...(errors.length ? [`Some shaders couldn't be read by themselves, which can be for want of what the project's build sets:\n${errors.slice(0, 4).join('\n')}`] : []),
+      ...(outside.length ? [`Not read, since they include a secret file or one outside the project: ${outside.join(', ')}`] : []),
+    ].join('\n').slice(0, 1500);
+    return { covered: all.filter((f) => shaders[f] && !shaders[f].partial).length, total: all.length, error: error || null };
+  } finally {
+    fs.rmSync(out, { recursive: true, force: true });
+  }
 }

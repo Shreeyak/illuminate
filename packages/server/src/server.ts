@@ -275,7 +275,7 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     const cited = map.edges.flatMap((e) => e.evidence.map((x) => x.file).filter(isCompiled));
     const repo = createRepoReader(root);
     const inMetal = cited.some((f) => isMetal(f) || holdsMetal(repo.text(f) ?? ''));
-    const offered = builds.filter((b) => (b.metal ? inMetal : !(b.cOnly && cited.every((f) => f.endsWith('.swift')))));
+    const offered = builds.filter((b) => (b.metal ? inMetal : !(b.cOnly && cited.every((f) => f.endsWith('.swift') || isMetal(f)))));
     return cited.length && offered.length ? { ...compilerNow(), builds: offered } : null;
   }
   /** Builds what the person said yes to. The pages check their maps again when it ends (`recheck`). */

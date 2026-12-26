@@ -109,8 +109,8 @@ npm run illume -- compile --repo <dir>         # build its Swift, C, C++, Object
 `compile` runs the project's own build scripts, like any build. It picks the likeliest Swift package, Xcode scheme,
 CMake project or `compile_commands.json` (at the top of the repo or in `build/`; most C and C++ build tools can write
 one); choose another with `--project <path>` and `--scheme <name>`. It needs Xcode, or swift.org's toolchain on Linux,
-for C and C++ too. Where there are Metal shaders and Xcode has its Metal compiler (a download of its own), it then checks
-those, or only those with `--project '*.metal'`. The page offers the same on an arrow the compiler could settle.
+for C and C++ too. Without `--project` or `--scheme` it also checks any Metal shaders, if Xcode's Metal compiler (a
+separate download) is installed; `--project '*.metal'` checks only the shaders. The page offers the same on an arrow the compiler could settle.
 Builds go in `~/.cache/illuminate/builds/`, which is safe to delete, and never in your repo.
 
 Options: `--port <n>` (default 4317), `--no-open`, `--model <id>` (default `claude-opus-5-5`, or `ILLUMINATE_MODEL`).
@@ -159,10 +159,11 @@ What happens behind every map:
    Swift and Objective-C or C is one of these. You can then have the compiler settle it: illuminate shows what it would
    build, builds only if you say so, and checks the map again with what the compiler found, for as long as those files
    stay as they were compiled. Metal shaders are read too, in `.metal` files and in strings; the app says which one the GPU
-   runs by its name in quotes, so that arrow is matched by name as well. Where the code shows for certain which shader runs
-   and which buffer and texture numbers the app sets for it, the two are compared, and the bubble warns when they differ;
-   elsewhere it says nothing about them. The Metal compiler can settle the calls between shaders,
-   which runs none of the project's code. The check proves each part is real code; it
+   runs by its name in quotes, so that arrow is matched by name as well. An app hands a shader its buffers and textures by
+   number. Where the code shows for certain which shader runs, the bubble warns of a number the shader uses and the app
+   never sets; no warning means either that none is missing or that the code leaves it open. The Metal compiler can
+   confirm calls between shaders: it
+   only reads them, and runs none of the project's code. The check proves each part is real code; it
    doesn't prove the map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select
    anything and ask, as a conversation: replies are short and lead with the answer, and the map does the explaining (each reply

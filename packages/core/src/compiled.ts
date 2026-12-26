@@ -15,7 +15,10 @@ export type SavedCompile = {
   /** When it was saved (ISO). */
   builtAt: string;
   files: CompiledCalls;
-  /** What the Metal compiler said, kept apart: a file can hold shaders in a string, which the app's own build says nothing about. */
+  /**
+   * What the Metal compiler said, kept apart: a file can hold shaders in a string, which the app's own build says nothing
+   * about. It rules nothing out (`not` is empty): it reads shaders without what the project's build defines for them.
+   */
   shaders?: CompiledCalls;
 };
 
@@ -50,8 +53,9 @@ export function saveCompiled(root: string, files: CompiledCalls, shaders?: Compi
   const file = fileFor(root);
   const saved: SavedCompile = { version: VERSION, root: fs.realpathSync(root), builtAt: new Date().toISOString(), files, ...(shaders && { shaders }) };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(saved));
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`; // another illuminate can be saving too
+  fs.writeFileSync(tmp, JSON.stringify(saved));
+  fs.renameSync(tmp, file);
 }
 
 const fileOf = (id: string) => (id.includes('#') ? id.slice(0, id.indexOf('#')) : id);

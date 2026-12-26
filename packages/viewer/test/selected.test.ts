@@ -39,10 +39,10 @@ describe('an arrow\'s bubble', () => {
   });
 
   it('says where the app and the shader number their buffers differently', () => {
-    const said = bubble({ proof: 'name', shader: true, slots: [{ file: 'core/Dough.mm', line: 22, extra: ['buffer 5'], unset: ['buffer 2', 'texture 0'] }] });
-    expect(said).toContain('line 22 of <code>core/Dough.mm</code>');
-    expect(said).toContain('has buffer 2, texture 0, which the code there never sets; the code there sets buffer 5, which the shader doesn&#x27;t have.');
-    expect(bubble({ proof: 'name', shader: true })).not.toContain('The numbers');
+    const said = bubble({ proof: 'name', shader: true, slots: [{ file: 'core/Dough.mm', line: 22, in: 'Dough.Knead', extra: ['buffer 5'], unset: ['buffer 2', 'texture 0'] }] });
+    expect(said).toContain('where <code>Dough.Knead</code> runs this one (line 22 of <code>core/Dough.mm</code>)');
+    expect(said).toContain('has buffer 2, texture 0, which is never set there; buffer 5 is set there, and the shader doesn&#x27;t have it.');
+    expect(bubble({ proof: 'name', shader: true })).not.toContain('by number');
   });
 
   it('says when it is the compiler that confirmed it', () => {

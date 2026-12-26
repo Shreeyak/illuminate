@@ -21,8 +21,8 @@ export type MetalSources = CSources & {
   included: (path: string) => ReadonlySet<string>;
 };
 
-/** A function written to be run by its name. Attributes and templates can stand between the word and the name. */
-const ENTRY = /\b(?:kernel|vertex|fragment|visible|stitchable|intersection)\b[^;{}()"]{0,200}?\b(\w+)\s*\(/g;
+/** A function written to be run by its name. Attributes and templates can stand between the word and the name, and the word be one (`[[kernel, max_total_threads_per_threadgroup(64)]]`). */
+const ENTRY = /\b(?:kernel|vertex|fragment|visible|stitchable|intersection)\b(?:[ \t]*,[^\]]{0,200}\]\]|[ \t]*\([^()\n]{0,100}\))?(?:[^;{}()"[]|\[\[[^\]]{0,200}\]\]){0,200}?\b(\w+)\s*\(/g;
 
 export class MetalProject {
   /** `.metal` files, with the headers they include. */
@@ -85,11 +85,15 @@ export class MetalProject {
     return read.flatMap((f) => f.functions.filter((x) => x.shader && x.name === name).map((x) => `${path}#${x.symbol.name}`));
   }
 
-  /** The one shader some code in `path` means by a name, with the numbers its buffers and textures have. */
+  /**
+   * The one shader some code in `path` means by a name, with the numbers its buffers and textures have. Null when only
+   * being the nearest tells it from another.
+   */
   declared(path: string, name: string): { id: string; slots: Slots | null } | null {
     const [id, other] = this.named(path, name);
     if (!id || other) return null;
     const file = id.slice(0, id.indexOf('#'));
+    if (file !== path && !this.sources.included(path).has(file) && this.mentioning(name).some((f) => f !== file && this.entries(f, name).length)) return null;
     const source = this.sources.read?.(file) ?? '';
     const host = isShaderFile(file, source) ? null : this.sources.host(file, source);
     const own = (host ? this.shadersIn(host, source) : [this.files.load(file, source)!]).flatMap((f) => f.functions).find((x) => `${file}#${x.symbol.name}` === id);

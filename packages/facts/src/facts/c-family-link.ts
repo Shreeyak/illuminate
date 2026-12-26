@@ -6,7 +6,7 @@
 // reach is kept apart (`maybe`), for the checker.
 import type { CallConfidence, FileFacts } from '../contracts/facts';
 import { dirname, normalizePath } from '../imports';
-import { isCFamily, isHeader, readC, type CAlias, type CClass, type CExpr, type CFile, type CFunction, type CScope, type CSite, type CType } from './c-family';
+import { isCFamily, isHeader, isShaderFile, readC, type CAlias, type CClass, type CExpr, type CFile, type CFunction, type CScope, type CSite, type CType } from './c-family';
 import type { Args } from './swift';
 import type { SwiftProject } from './swift-link';
 import { asInit, isSelector, startsWithWords, type Selector } from './swift-objc';
@@ -738,9 +738,9 @@ export class CProject {
     return read ? this.ids([...chain].flatMap((k) => this.functions.get(`${k}::${read}`) ?? []).filter((x) => x.f.hasBody && (meta === null || x.f.onClass === meta))) : [];
   }
 
-  /** C functions a Swift call could reach: those a header declares. */
+  /** C functions a Swift call could reach: those a header declares, unless it is Metal's. */
   functionsFor(name: string, args: number): string[] {
-    return this.ids(this.everywhere(name).filter((x) => !x.f.owner && x.f.key === name && isHeader(x.file) && this.takes(x.f, args)));
+    return this.ids(this.everywhere(name).filter((x) => !x.f.owner && x.f.key === name && isHeader(x.file) && this.takes(x.f, args) && !isShaderFile(x.file, this.sources.read?.(x.file) ?? '')));
   }
 
   /** Fills in what a file includes and calls, and which body each of its declarations stands for. */

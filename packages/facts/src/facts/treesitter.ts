@@ -21,7 +21,7 @@ import { routeFact } from './routes';
 import { normalizePath } from '../imports';
 import { isCFamily, isShaderFile, readC } from './c-family';
 import { CProject } from './c-family-link';
-import { holdsMetal, isMetal, onlyShader, usesMetal } from './metal';
+import { holdsMetal, isFilled, isMetal, onlyShader, usesMetal } from './metal';
 import { slotMismatches } from './metal-slots';
 import { MetalProject, type Host } from './metal-link';
 import { readSwift } from './swift';
@@ -187,8 +187,11 @@ function shaderFacts(path: string, source: string, file: Host, ctx: LangContext,
   if (file.names.length) {
     const app = file.shaders.reduce((text, s) => text.slice(0, s.start) + text.slice(s.start, s.end).replace(/[^\n]/g, ' ') + text.slice(s.end), source);
     const functions = facts.symbols.filter((s) => s.kind === 'function' || s.kind === 'method').map((s) => ({ name: s.name, ...s.span }));
-    const slots = slotMismatches(app, path.endsWith('.swift'), functions, (name) => project.declared(path, name));
-    if (slots.length) facts.slots = slots.map(({ at, ...rest }) => ({ ...rest, line: source.slice(0, at).split('\n').length }));
+    const slots = slotMismatches(app, {
+      swift: path.endsWith('.swift'), functions, shader: (name) => project.declared(path, name),
+      elsewhere: (...all) => (ctx.files?.() ?? []).some((f) => { const text = f !== path && isCompiled(f) && !isMetal(f) ? ctx.read?.(f) : null; return !!text && all.every((re) => re.test(text)); }),
+    });
+    if (slots.length) facts.slots = slots.map(({ at, ...rest }) => ({ ...rest, line: source.slice(0, at).split('\n').length, in: functions.findLast((f) => f.start <= at && at < f.end)!.name }));
   }
   for (const shader of project.shadersIn(file, source)) {
     const own: FileFacts = { ...facts, symbols: [], calls: [], maybe: [], writes: [], reads: [] };
@@ -205,11 +208,11 @@ function shaderFacts(path: string, source: string, file: Host, ctx: LangContext,
   if (maybe.size) facts.maybe = [...maybe.values()];
 }
 
-/** The Metal in a file's strings: the file with nothing else left in it, once for each, and where that one is. */
-export function shaderTexts(path: string, source: string): { start: number; end: number; text: string }[] {
+/** The Metal in a file's strings: the file with nothing else left in it, once for each, where that one is, and whether part of it is only worked out as the app runs. */
+export function shaderTexts(path: string, source: string): { start: number; end: number; text: string; filled: boolean }[] {
   if (!parsers || !usesMetal(source) || !holdsMetal(source)) return [];
   const file = path.endsWith('.swift') ? readSwift(source, parsers.swift!) : isCFamily(path) && !isShaderFile(path, source) ? readC(path, source, parsers.c!) : null;
-  return (file?.shaders ?? []).map((s) => ({ start: s.start, end: s.end, text: onlyShader(source, s) }));
+  return (file?.shaders ?? []).map((s) => ({ start: s.start, end: s.end, text: onlyShader(source, s), filled: isFilled(source, s) }));
 }
 
 /** Facts for one file in any of these languages. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */

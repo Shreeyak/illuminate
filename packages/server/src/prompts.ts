@@ -311,7 +311,7 @@ function questionContext(map: CodeMap, report: CheckReport, selection: readonly 
   const all = [...Object.entries(report.nodes), ...Object.entries(report.edges), ...Object.entries(report.absences)];
   const unconfirmed = all.filter(([, c]) => c.status === 'unconfirmed').map(([id]) => id);
   const proposals = [...Object.entries(report.nodes), ...Object.entries(report.edges)].flatMap(([id, c]) => (c.proposal ? [`${id} (${c.proposal.kind}: ${c.proposal.state === 'done' ? 'now done in the code' : 'not done yet'})`] : []));
-  const slots = Object.entries(report.edges).flatMap(([id, c]) => (c.slots ?? []).map((s) => `${id} (${s.file}:${s.line}${s.unset.length ? `, never set: ${s.unset.join(', ')}` : ''}${s.extra.length ? `, set but not in the shader: ${s.extra.join(', ')}` : ''})`));
+  const slots = Object.entries(report.edges).flatMap(([id, c]) => (c.slots ?? []).map((s) => `${id} (run in ${s.in}, ${s.file}:${s.line}${s.unset.length ? `, never set: ${s.unset.join(', ')}` : ''}${s.extra.length ? `, set but not in the shader: ${s.extra.join(', ')}` : ''})`));
   return [
     '## The map (JSON)',
     JSON.stringify(map),
