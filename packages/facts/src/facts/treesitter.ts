@@ -18,8 +18,10 @@ import type { CallFact, EntryFact, FileFacts, RouteFact, SymbolFact, SymbolKind,
 import { hashText, squash } from './hash';
 import { routeFact } from './routes';
 import { normalizePath } from '../imports';
-import { isCFamily, readC } from './c-family';
+import { isCFamily, isShaderFile } from './c-family';
 import { CProject } from './c-family-link';
+import { isMetal } from './metal';
+import { MetalProject, type Host } from './metal-link';
 import { readSwift } from './swift';
 import { SwiftProject, type SwiftSources } from './swift-link';
 
@@ -27,15 +29,15 @@ type TS = typeof import('@vscode/tree-sitter-wasm');
 type Node = import('@vscode/tree-sitter-wasm').Node;
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 
-/** `c` is C, C++ and Objective-C: a header doesn't say by its name which it is. */
+/** `c` is C, C++, Objective-C and Metal: a header doesn't say by its name which it is. */
 export type TreeSitterLang = 'python' | 'go' | 'swift' | 'c';
 export const TREE_SITTER_EXTENSIONS: Record<string, TreeSitterLang> = { '.py': 'python', '.go': 'go', '.swift': 'swift' };
 export const treeSitterLang = (path: string): TreeSitterLang | null => {
   const dot = path.lastIndexOf('.');
-  return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? (isCFamily(path) ? 'c' : null);
+  return dot < 0 ? null : TREE_SITTER_EXTENSIONS[path.slice(dot)] ?? (isCFamily(path) || isMetal(path) ? 'c' : null);
 };
 /** Whether a file is in a language whose compiler can be asked what its calls reach (`compiler-index.ts`). */
-export const isCompiled = (path: string) => ['swift', 'c'].includes(treeSitterLang(path) ?? '');
+export const isCompiled = (path: string) => !isMetal(path) && ['swift', 'c'].includes(treeSitterLang(path) ?? '');
 
 let parsers: Partial<Record<TreeSitterLang, Parser>> | null = null;
 let loading: Promise<void> | null = null;
@@ -97,6 +99,7 @@ export function diskLangContext(root: string, exists?: (path: string) => boolean
 /** One per context, so the files of a module are read once for all of them. */
 const swiftProjects = new WeakMap<LangContext, SwiftProject>();
 const cProjects = new WeakMap<LangContext, CProject>();
+const metalProjects = new WeakMap<LangContext, MetalProject>();
 
 type Read = {
   symbols: (Pick<SymbolFact, 'name' | 'kind' | 'exported' | 'sigHash' | 'bodyHash'> & { parent: { name: string } | null; start: number; end: number })[];
@@ -143,11 +146,25 @@ function swiftProject(ctx: LangContext): SwiftProject {
   return project;
 }
 
+function metalProject(ctx: LangContext): MetalProject {
+  let project = metalProjects.get(ctx);
+  if (!project) {
+    const { swift: _, ...sources } = sourcesOf(ctx);
+    metalProjects.set(ctx, (project = new MetalProject({
+      ...sources,
+      host: (path, source) => (path.endsWith('.swift') ? readSwift(source, parsers!.swift!) : cProject(ctx).load(path, source)),
+      included: (path) => (isCFamily(path) ? cProject(ctx).reach(path) : new Set()),
+    }, parsers!.c!)));
+  }
+  return project;
+}
+
 function cFacts(path: string, source: string, ctx: LangContext, facts: FileFacts): boolean {
-  const project = cProject(ctx);
+  const project = isShaderFile(path, source) ? metalProject(ctx).files : cProject(ctx);
   const file = project.load(path, source)!;
   ownFacts(path, file, facts, file.main && { symbol: file.main });
   project.link(path, file, facts);
+  shaderFacts(path, source, file, ctx, facts);
   return file.parsed;
 }
 
@@ -155,7 +172,28 @@ function swiftFacts(path: string, source: string, ctx: LangContext, facts: FileF
   const file = readSwift(source, parser, facts.hash);
   ownFacts(path, file, facts, file.main || (file.topLevelCode && basename(path) === 'main.swift') ? { symbol: file.main } : null);
   swiftProject(ctx).link(path, file, facts);
+  shaderFacts(path, source, file, ctx, facts);
   return file.parsed;
+}
+
+/** Adds the Metal in a file's strings, and the shaders its code names. */
+function shaderFacts(path: string, source: string, file: Host, ctx: LangContext, facts: FileFacts) {
+  if (!file.shaders.length && !file.names.length) return;
+  const project = metalProject(ctx);
+  const maybe = new Map((facts.maybe ?? []).map((m) => [`${m.from}\u0000${m.to}`, m]));
+  for (const shader of project.shadersIn(file, source)) {
+    const own: FileFacts = { ...facts, symbols: [], calls: [], maybe: [], writes: [], reads: [] };
+    ownFacts(path, shader, own, null);
+    project.alone(path, shader).link(path, shader, own);
+    facts.symbols.push(...own.symbols);
+    facts.calls.push(...own.calls);
+    for (const m of own.maybe ?? []) maybe.set(`${m.from}\u0000${m.to}`, m);
+  }
+  for (const { text, from } of file.names) {
+    const id = from ? `${path}#${from.name}` : path;
+    for (const to of project.named(path, text)) if (!maybe.has(`${id}\u0000${to}`)) maybe.set(`${id}\u0000${to}`, { from: id, to, shader: true });
+  }
+  if (maybe.size) facts.maybe = [...maybe.values()];
 }
 
 /** Facts for one file in any of these languages. `parsed` is false when the tree has syntax errors (or tree-sitter isn't loaded). */

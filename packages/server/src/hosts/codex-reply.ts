@@ -14,7 +14,7 @@ const MAX_BLOCKS = 4;
 const LANG: Record<string, string> = {
   '.ts': 'ts', '.tsx': 'tsx', '.js': 'js', '.jsx': 'jsx', '.mjs': 'js', '.cjs': 'js', '.py': 'python', '.go': 'go', '.swift': 'swift',
   '.rs': 'rust', '.java': 'java', '.rb': 'ruby', '.sol': 'solidity', '.c': 'c', '.h': 'c',
-  '.cc': 'cpp', '.cpp': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hh': 'cpp', '.m': 'objc', '.mm': 'objc', '.css': 'css', '.html': 'html', '.json': 'json',
+  '.cc': 'cpp', '.cpp': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp', '.hh': 'cpp', '.metal': 'cpp', '.m': 'objc', '.mm': 'objc', '.css': 'css', '.html': 'html', '.json': 'json',
   '.sql': 'sql', '.sh': 'bash', '.yml': 'yaml', '.yaml': 'yaml', '.md': 'markdown',
 };
 

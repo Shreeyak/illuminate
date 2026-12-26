@@ -48,7 +48,7 @@ export type ObjcFile = {
 
 type Token = { k: 'id' | 'num' | 'str' | 'p'; s: number; e: number; t: string };
 
-const TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|^[ \t]*#(?:[^\n\\]|\\[\s\S])*|(?:u8|[LuUR])?"(?:[^"\\\n]|\\[\s\S])*"|(?:[LuU])?'(?:[^'\\\n]|\\.)*'|[A-Za-z_$][\w$]*|\d[\w.']*|::|->|[^\s\w]/gm;
+const TOKEN = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|\bR"([^()\\\s"]*)\([\s\S]*?\)\1"|^[ \t]*#(?:[^\n\\]|\\[\s\S])*|(?:u8|[LuUR])?"(?:[^"\\\n]|\\[\s\S])*"|(?:[LuU])?'(?:[^'\\\n]|\\.)*'|[A-Za-z_$][\w$]*|\d[\w.']*|::|->|[^\s\w]/gm;
 const OPEN: Record<string, string> = { '(': ')', '[': ']', '{': '}' };
 /** Words that come before a value and aren't one. */
 const NOT_VALUE = new Set(['return', 'case', 'else', 'do', 'in', 'sizeof', 'new', 'delete', 'throw', 'co_await', 'co_return', 'co_yield', 'typeof', 'goto']);

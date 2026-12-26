@@ -59,6 +59,8 @@ export type ClaimCheck = {
   change?: ChangeCheck;
   /** A Swift, C, C++ or Objective-C call the facts can't settle, and the compiler could if the person lets illuminate build the code as it is now. */
   askCompiler?: true;
+  /** Matched by name, and what has the name is a string: the app's code says which Metal function to run that way. */
+  shader?: true;
 };
 /** What a map of a change is compared with. `commit` is null when `ref` names no commit in this repo. */
 export type SinceCheck = { ref: string; commit: string | null; date: string | null; subject: string | null };
@@ -412,7 +414,7 @@ function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cm
   const inFacts = (side: Side) => proofIn(side) !== null;
   // A call matched by name in either version goes by its lines: the facts can lose or find one that hasn't changed. So
   // does one that only the compiler shows, since it compiled one version of the code and not the other.
-  const byLines = (side: Side) => !factBacked(e, byId) || proofIn(side) === 'compiler' || (e.kind === 'calls' && mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
+  const byLines = (side: Side) => !factBacked(e, byId) || proofIn(side) === 'compiler' || (e.kind === 'calls' && !!mayCall(side.facts, byId.get(e.from)!.symbol!, byId.get(e.to)!.symbol!));
   if (e.removed) {
     // Gone when the facts no longer show it, or (for an arrow only its lines prove) when a line it cites has gone.
     const stillThere = (base: Side) => inFacts(now) || ((byLines(now) || byLines(base)) && e.evidence.every((x) => hasLine(now, x.file, x.text)));
@@ -426,18 +428,22 @@ function checkEdge(e: MapEdge, byId: ReadonlyMap<string, MapNode>, now: Side, cm
   return added ? { ...c, change: { kind: 'added' } } : c;
 }
 
-/** Whether `from` makes a call that could reach `to`, where the code doesn't say which declaration it reaches. */
-function mayCall(facts: Facts, from: string, to: string): boolean {
+/**
+ * Whether `from` makes a call that could reach `to`, where the code doesn't say which declaration it reaches. `shader`:
+ * it has the name of a Metal function in a string, and nothing else that could be a call of it.
+ */
+function mayCall(facts: Facts, from: string, to: string): false | 'call' | 'shader' {
   const body = facts.bodyOf(to);
-  return facts.partsOf(from).some((p) => facts.get(fileOf(p))?.maybe?.some((m) => within(m.from, p) && (m.to === to || m.to === body)));
+  const found = facts.partsOf(from).flatMap((p) => facts.get(fileOf(p))?.maybe?.filter((m) => within(m.from, p) && (m.to === to || m.to === body)) ?? []);
+  return !!found.length && (found.every((m) => m.shader) ? 'shader' : 'call');
 }
 
-/** Whether a line cited in the caller's code has a word that a call to that function is written with. */
-function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string): boolean {
+/** Whether a line cited in the caller's code has a word that a call to that function is written with, or a shader's name. */
+function namesCall(repo: RepoReader, facts: Facts, evidence: readonly EvidenceCheck[], from: string, to: string, shader: boolean): boolean {
   const files = facts.partsOf(from).map(fileOf);
   const isSwift = (file: string) => file.endsWith('.swift');
   const names = calledAs(to);
-  const across = files.some(isSwift) !== isSwift(fileOf(to)); // each language writes the other's names its own way
+  const across = !shader && files.some(isSwift) !== isSwift(fileOf(to)); // each language writes the other's names its own way
   return evidence.some((x) => {
     if (!files.includes(x.file) || x.foundAt === null) return false;
     const words = repo.text(x.file)?.split('\n')[x.foundAt - 1]?.split(/[^\p{L}\p{N}_]+/u) ?? [];
@@ -473,11 +479,12 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     // A call the facts can't follow is not a missing call: the cited line has to show it instead.
     const may = mayCall(facts, from.symbol, to.symbol);
     const [fromFile, toFile] = [fileOf(facts.bodyOf(from.symbol)), fileOf(reaches[1]!)];
-    // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler.
-    const ask = (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
-    const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }) });
-    if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol)) return unsure('name');
-    reasons.push(may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
+    // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler. Nor does any compiler know
+    // which shader a string names.
+    const ask = may !== 'shader' && (may || !isAddition(e)) &&[fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
+    const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }), ...(may === 'shader' && proof === 'name' && { shader: true as const }) });
+    if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol, may === 'shader')) return unsure('name');
+    reasons.push(may === 'shader' ? `the cited lines don't name the shader ${to.symbol}; cite the line in ${from.symbol} with its name in quotes` : may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
     return unsure('fact');
   }
 

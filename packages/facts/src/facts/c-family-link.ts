@@ -50,7 +50,7 @@ const selectorOf = (f: CFunction): Selector => ({
 });
 
 /** How many folders two paths share from the top. */
-const shared = (a: string, b: string) => { const [x, y] = [a.split('/'), b.split('/')]; let n = 0; while (n < x.length - 1 && x[n] === y[n]) n++; return n; };
+export const shared = (a: string, b: string) => { const [x, y] = [a.split('/'), b.split('/')]; let n = 0; while (n < x.length - 1 && x[n] === y[n]) n++; return n; };
 
 export class CProject {
   private list: string[] | null = null;
@@ -65,7 +65,8 @@ export class CProject {
   private mentions: Map<string, string[]> | null = null;
   private classNames: Map<string, string[]> | null = null;
 
-  constructor(private readonly sources: CSources, private readonly parser: Parser) {}
+  /** `reads`: which files are its own. */
+  constructor(private readonly sources: CSources, private readonly parser: Parser, private readonly reads = isCFamily) {}
 
   private read(path: string) {
     if (!this.texts.has(path)) this.texts.set(path, this.sources.read?.(path) ?? null);
@@ -73,7 +74,7 @@ export class CProject {
   }
   private files(): string[] {
     if (!this.list) {
-      this.list = (this.sources.files?.() ?? []).filter(isCFamily);
+      this.list = (this.sources.files?.() ?? []).filter(this.reads);
       this.sources.preload?.(this.list);
     }
     return this.list;
@@ -82,8 +83,10 @@ export class CProject {
   load(path: string, source: string | null = this.read(path)): CFile | null {
     const hit = this.loaded.get(path);
     if (hit) return hit;
-    if (source === null) return null;
-    const file = readC(path, source, this.parser);
+    return source === null ? null : this.take(path, readC(path, source, this.parser));
+  }
+  /** Adds a file that has been read. */
+  take(path: string, file: CFile): CFile {
     this.loaded.set(path, file);
     for (const f of file.functions) { add(this.functions, f.key, { file: path, f }); add(this.named, f.name, { file: path, f }); }
     for (const c of file.classes) add(this.classes, c.key, { file: path, c });
@@ -124,7 +127,7 @@ export class CProject {
   }
   private readonly closures = new Map<string, Set<string>>();
   /** The file, and every file it includes, however many steps away. */
-  private reach(file: string): Set<string> {
+  reach(file: string): Set<string> {
     let out = this.closures.get(file);
     if (out) return out;
     out = new Set([file]);

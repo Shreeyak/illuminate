@@ -33,6 +33,11 @@ describe('an arrow\'s bubble', () => {
     expect(bubble({ proof: 'name', change: { kind: 'removed' } })).not.toContain('The last build');
   });
 
+  it('says that a shader is matched by its name in a string, which no build settles', () => {
+    expect(bubble({ proof: 'name', shader: true })).toContain('this shader&#x27;s name in quotes');
+    expect(bubble({ proof: 'name', shader: true })).not.toContain('The last build');
+  });
+
   it('says when it is the compiler that confirmed it', () => {
     expect(bubble({ proof: 'compiler' })).toContain('Confirmed by the compiler');
     expect(bubble({ proof: 'name' })).not.toContain('Confirmed by the compiler');

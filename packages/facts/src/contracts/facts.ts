@@ -54,10 +54,11 @@ export type FileFacts = {
   calls: CallFact[];
   /**
    * What a call could reach when the code doesn't say which: each has the call's name and takes its arguments. Never a
-   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift, C, C++
-   * and Objective-C only.
+   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift, C, C++,
+   * Objective-C and Metal only. `shader`: not a call, but code with a string that is a Metal function's name, which is
+   * how an app says what the GPU runs.
    */
-  maybe?: { from: string; to: string }[];
+  maybe?: { from: string; to: string; shader?: true }[];
   routes: RouteFact[];
   entries: EntryFact[];
 };
