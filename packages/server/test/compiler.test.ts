@@ -1,7 +1,7 @@
 // Asking the compiler: only the person's click starts a build, one at a time, and stopping illuminate stops it. Those use
 // a scripted compiler. The last tests read and build tiny projects for real: C and C++ where there is a clang, the rest
 // where there is a Swift toolchain.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import WebSocket from 'ws';
@@ -10,7 +10,7 @@ import { check, compilerDir, parseMap, readCompiled, saveCompiled } from '@illum
 import { parseCompilerIndex } from '@illuminate/facts';
 import { clangPlaces, clangWithLibclang } from '../src/clang-tools';
 import { compileCommands } from '../src/compile-commands';
-import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, libclangTools, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, libclangTools, linuxUsr, realCompiler, swiftStore, type Compiler, type CompileResult } from '../src/compiler';
 import { joinedIndex } from '../src/libclang-reader';
 import { includesIn } from '../src/metal-shaders';
 import { startServer, type CompilerState, type IlluminateServer, type ServerEvent, type ServerOptions } from '../src/server';
@@ -314,6 +314,32 @@ describe('finding a clang with its libclang', () => {
   });
 });
 
+describe('finding the Swift toolchain on Linux', () => {
+  it('asks swiftc where it is, since swiftly puts only a launcher on the PATH', async () => {
+    const dir = realpathSync(put(temp(), { 'kept/6.4/usr/lib/swift/x': '' }));
+    const said = JSON.stringify({ paths: { runtimeResourcePath: join(dir, 'kept/6.4/usr/lib/swift') } });
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin/launcher'), `#!/bin/sh\necho '${said}'\n`, { mode: 0o755 });
+    symlinkSync(join(dir, 'bin/launcher'), join(dir, 'bin/swiftc'));
+    expect(await linuxUsr(join(dir, 'bin/swiftc'))).toBe(join(dir, 'kept/6.4/usr'));
+  });
+
+  it('goes by where swiftc really is when it does not answer', async () => {
+    const dir = realpathSync(put(temp(), { 'usr/bin/swiftc': 'not a program' }));
+    expect(await linuxUsr(join(dir, 'usr/bin/swiftc'))).toBe(join(dir, 'usr'));
+  });
+});
+
+it('finds the index wherever swift build left it, and takes the newest', () => {
+  const out = put(temp(), { 'debug/index/store/v5/units/a': '' });
+  const old = join(out, 'debug/index/store'), now = join(out, 'out/Products/Debug-linux-x86_64/index/store');
+  expect(swiftStore(out)).toBe(old);
+  put(out, { 'out/Products/Debug-linux-x86_64/index/store/v5/units/b': '' });
+  utimesSync(join(old, 'v5/units'), new Date(1000), new Date(1000));
+  expect(swiftStore(out)).toBe(now);
+  expect(swiftStore(temp())).toMatch(/debug\/index\/store$/);
+});
+
 it('keeps once what a header gives each file that includes it', () => {
   const header = 'a.h\tD\t1\t6\t12\tc:@F@ring#\tring';
   const index = parseCompilerIndex(joinedIndex([
@@ -404,7 +430,8 @@ describe.skipIf(!canBuild)('a real build', () => {
     expect(check(parsed.map, root).edges.e).toMatchObject({ status: 'confirmed', proof: 'compiler' });
   }, 180_000);
 
-  it('follows a call from Swift into Objective-C, and one back', async () => {
+  // Swift and Objective-C share objects only on Apple's systems.
+  it.skipIf(process.platform !== 'darwin')('follows a call from Swift into Objective-C, and one back', async () => {
     const root = put(temp(), {
       'Package.swift': '// swift-tools-version:5.5\nimport PackageDescription\nlet package = Package(name: "Shop", targets: [.target(name: "Till"), .target(name: "Shop", dependencies: ["Till"])])\n',
       'Sources/Till/include/Till.h': '#import <Foundation/Foundation.h>\n@protocol Clerk\n- (void)tillDidRing:(int)pence;\n@end\n@interface Till : NSObject\n- (void)ring:(int)pence for:(id<Clerk>)clerk;\n@end\nint till_count(void);\n',

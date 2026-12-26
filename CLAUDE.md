@@ -169,7 +169,8 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   program (`libclang-reader.ts`) parses each file with `libclang` and prints the same facts, with any clang that has its
   `libclang` beside it (`clang-tools.ts`; on Ubuntu the packages `clang` and `libclang-dev`, the one thing to install). A
   Mac whose developer tools hold no Swift falls back to Homebrew's LLVM. Both programs are source in the package as text, so there is no
-  native dependency. On leveldb the two give the same calls and rule out the same ones, except that `libclang` also reads
+  native dependency. On Linux `swiftc` is asked where its toolchain is (`linuxUsr`), since swiftly puts only a launcher
+  on the PATH, and `swift build`'s index is looked for in each place its build systems use (`swiftStore`). On leveldb the two give the same calls and rule out the same ones, except that `libclang` also reads
   the headers of the repo that its build names as system ones. What it says is saved per file with the
   hash of what was compiled in `~/.cache/illuminate/builds/<hash of the repo's path>/`, outside the repo so results can't
   arrive in a commit; deleting that folder only means building again. `factsFor` in `check.ts` adds it to the facts
