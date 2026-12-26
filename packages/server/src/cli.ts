@@ -108,7 +108,7 @@ async function main() {
     const all = await realCompiler.builds(args.repo);
     // Asked for by name, it says itself what it is missing.
     if (args.project === SHADERS.path && !all.some((b) => b.metal)) all.push(SHADERS);
-    if (!all.length) throw new Error('Nothing to build: this needs a Swift package, an Xcode project with a shared scheme, a CMake project (and CMake), a compile_commands.json or Metal shaders (and Xcode\'s Metal compiler) in the repo, and a Swift toolchain, whose clang reads C, C++ and Objective-C (Xcode, or swift.org\'s on Linux).');
+    if (!all.length) throw new Error('Nothing to build: this needs, in the repo, a CMake project (and CMake) or a compile_commands.json, read by clang (on Linux with libclang: "sudo apt install clang libclang-dev" on Ubuntu; on a Mac Xcode\'s), or a Swift package, an Xcode project with a shared scheme or Metal shaders, which need a Swift toolchain (Xcode, or swift.org\'s on Linux).');
     const project = args.project === undefined ? undefined : path.relative(args.repo, path.resolve(args.repo, args.project));
     const what = all.find((b) => (project === undefined || b.path === project) && (args.scheme === undefined || b.scheme === args.scheme));
     if (!what) throw new Error(`There is no such project or scheme here. What can be built:\n${all.map((b) => `  --project '${b.path || '.'}'${b.scheme ? ` --scheme '${b.scheme}'` : ''}  (${b.label})`).join('\n')}`);

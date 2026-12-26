@@ -1,4 +1,4 @@
-// Asking the compiler (Swift's, and the clang that comes with it for C, C++ and Objective-C) about calls the code alone
+// Asking the compiler (Swift's, or clang for C, C++ and Objective-C, with or without Swift) about calls the code alone
 // can't settle. Only ever when the person says so, on the page or with `illume compile`: a build runs the project's own
 // code (package manifests, macros, plugins, build scripts), and can take minutes. It builds with the project's own tools
 // into illuminate's cache folder, never the repo, reads the index the compiler leaves there (`compiler-index-reader.ts`),
@@ -13,8 +13,10 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { compilerDir, isSecretPath, readCompiled, saveCompiled, withEarlier } from '@illuminate/core';
 import { compiledCalls, hashText, initTreeSitter, isCompiled, isMetal, listRepoFiles, parseCompilerIndex, scanRepoFacts, type CompiledCalls } from '@illuminate/facts';
+import { clangPlaces, clangWithLibclang } from './clang-tools';
 import { compileCommands, type CompileCommand } from './compile-commands';
 import { INDEX_READER } from './compiler-index-reader';
+import { LIBCLANG_READER, joinedIndex } from './libclang-reader';
 import { callsInStrings, hasShaders, includesIn, joined, shaderErrors, shadersIn } from './metal-shaders';
 
 const exec = promisify(execFile);
@@ -45,7 +47,10 @@ export type CompileResult = {
 };
 
 const NO_TOOLCHAIN = 'No Swift toolchain was found. Install Xcode (or swift.org\'s toolchain on Linux), then try again.';
-const SKIP = /^(?:\..*|node_modules|Pods|Carthage|DerivedData|build|checkouts)$/;
+const NO_CLANG = process.platform === 'darwin'
+  ? 'No clang was found. Install Xcode or Apple\'s Command Line Tools, then try again.'
+  : 'No clang with libclang was found. Install both (on Ubuntu: "sudo apt install clang libclang-dev"), then try again.';
+const SKIP =/^(?:\..*|node_modules|Pods|Carthage|DerivedData|build|checkouts)$/;
 const DEPTH = 3;
 const readText = (file: string) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 const entries = (dir: string) => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
@@ -113,7 +118,11 @@ export function buildsIn(root: string): Build[] {
   });
 }
 
-type Toolchain = { clang: string; library: string };
+/**
+ * A clang, and the library that says what it saw: a Swift toolchain's `libIndexStore`, which reads the index its clang
+ * writes, or (`parses`) `libclang`, which reads the code itself.
+ */
+export type Toolchain = { clang: string; library: string; parses?: true };
 /** The Swift toolchain's clang and index library, or null when there is no toolchain. Never starts installing one. */
 async function toolchain(): Promise<Toolchain | null> {
   try {
@@ -132,6 +141,16 @@ async function toolchain(): Promise<Toolchain | null> {
 }
 let known: Toolchain | null = null;
 const findToolchain = async () => (known ??= await toolchain());
+/** Any clang that has its `libclang`: nothing of Swift is needed. */
+export function libclangTools(places = clangPlaces()): Toolchain | null {
+  const found = clangWithLibclang(places);
+  return found && { ...found, parses: true };
+}
+/**
+ * What reads C, C++ and Objective-C that no build of Swift's takes along. On Linux always `libclang`, so that whether
+ * Swift is installed changes nothing. On a Mac the developer tools' own, and `libclang` where there are none.
+ */
+const findCTools = async () => (process.platform === 'darwin' ? await findToolchain() : null) ?? libclangTools();
 /** CMake, from the PATH or as its Mac app has it. */
 async function findCMake(): Promise<string | null> {
   const app = '/Applications/CMake.app/Contents/bin/cmake';
@@ -153,10 +172,12 @@ async function findMetal(): Promise<string | null> {
 export type Compiler = { builds(root: string): Promise<Build[]>; compile: typeof compileProject };
 export const realCompiler: Compiler = {
   builds: async (root) => {
-    const builds = buildsIn(root);
-    if (!(await findToolchain())) return [];
+    const all = buildsIn(root);
+    const swift = all.some((b) => !b.cOnly) || process.platform === 'darwin' ? await findToolchain() : null;
+    const c = all.some((b) => b.cOnly) ? await findCTools() : null;
+    const builds = all.filter((b) => (b.cOnly ? c : swift));
     const isCMake = (b: Build) => path.basename(b.path) === 'CMakeLists.txt';
-    const shaders = (await findMetal()) && (await hasShaders(root)) ? [SHADERS] : [];
+    const shaders = swift && (await findMetal()) && (await hasShaders(root)) ? [SHADERS] : [];
     return [...(builds.some(isCMake) && !(await findCMake()) ? builds.filter((b) => !isCMake(b)) : builds), ...shaders];
   },
   compile: (root, what, o) => compileProject(root, what, o),
@@ -245,35 +266,57 @@ const PLATFORMS: [string, string][] = [
 /** How many files clang reads at a time, at most. */
 const AT_ONCE = 8;
 type Watch = { signal?: AbortSignal; onLine?: (line: string) => void };
-/** Where a build left its index, how it ended, and, when it is known file by file, which it got through without an error. */
-type Built = { store: string; done: Run; clean?: ReadonlySet<string> };
+/**
+ * Where a build left its index, or the index itself when the code was parsed here, how it ended, and, when it is known
+ * file by file, which it got through without an error.
+ */
+type Built = { store: string; text?: string; done: Run; clean?: ReadonlySet<string> };
 
-const sdkRoot = async () => (process.platform === 'darwin' ? (await exec('xcrun', ['--show-sdk-path'])).stdout.trim() : null);
+/** Null off a Mac, and on one without developer tools, where asking `xcrun` would open a window offering them. */
+async function sdkRoot(): Promise<string | null> {
+  if (process.platform !== 'darwin') return null;
+  try {
+    await exec('xcode-select', ['-p']);
+    return (await exec('xcrun', ['--show-sdk-path'])).stdout.trim();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Has clang read each file as the project compiles it, for the index alone: far quicker than building. `otherwise`: options
- * to add for a file it finds errors in, to try once more.
+ * to add for a file it finds errors in, to try once more. With `parser`, `libclang` reads each file and no index is written.
  */
-async function readEach(root: string, commands: readonly CompileCommand[], clang: string, out: string, o: Watch, otherwise?: readonly string[]): Promise<Built> {
+async function readEach(root: string, commands: readonly CompileCommand[], clang: string, out: string, o: Watch, otherwise?: readonly string[], parser?: { reader: string; library: string }): Promise<Built> {
   const store = path.join(out, 'index');
   // Named by their place in the list, so what an earlier list left would look like this one's.
   fs.rmSync(store, { recursive: true, force: true });
+  if (parser) fs.mkdirSync(store, { recursive: true });
   const sdk = await sdkRoot();
+  // libclang would look for clang's own headers beside itself.
+  const resources = parser ? ['-resource-dir', (await exec(clang, ['-print-resource-dir'])).stdout.trim()] : [];
   const failed = new Set<string>();
   const lines: string[] = [];
+  const parsed: { text: string; at: number }[] = [];
   let next = 0;
   const work = async () => {
     for (let i = next++; i < commands.length; i = next++) {
       const { file, directory, args } = commands[i]!;
       o.onLine?.(`[${i + 1}/${commands.length}] Compiling ${path.basename(file)}`);
-      const read = (more: readonly string[] = []) => run(clang, [...more, ...args, '-w', '-fsyntax-only', '-index-store-path', store, '-index-ignore-system-symbols', '-index-unit-output-path', `${i}.o`], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) })
+      const facts = path.join(store, `${i}.tsv`);
+      const at = Date.now();
+      const read = (more: readonly string[] = []) => (parser
+        ? run(parser.reader, [parser.library, `${root}/`, facts, clang, ...more, ...args, ...resources, '-w', '-fsyntax-only'], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) })
+        : run(clang, [...more, ...args, '-w', '-fsyntax-only', '-index-store-path', store, '-index-ignore-system-symbols', '-index-unit-output-path', `${i}.o`], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) }))
         .catch((err: Error) => { o.signal?.throwIfAborted(); return { code: 1, lines: [`error: ${err.message}`] }; });
       const r = await read();
-      if (r.code && !(otherwise && !(await read(otherwise)).code)) { failed.add(file); lines.push(...r.lines); }
+      // A reader that crashed says nothing.
+      if (r.code && !(otherwise && !(await read(otherwise)).code)) { failed.add(file); lines.push(...(r.lines.length ? r.lines : [`error: clang couldn't read ${file}`])); }
+      if (parser) parsed[i] = { text: readText(facts), at };
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, os.availableParallelism()) }, work));
-  return { store, done: { code: failed.size ? 1 : 0, lines }, clean: new Set(commands.flatMap((c) => (failed.has(c.file) ? [] : [path.relative(root, c.file)]))) };
+  return { store, ...(parser && { text: joinedIndex(parsed.filter(Boolean)) }), done: { code: failed.size ? 1 : 0, lines }, clean: new Set(commands.flatMap((c) => (failed.has(c.file) ? [] : [path.relative(root, c.file)]))) };
 }
 
 /** Builds, and returns where the index is and how the build ended. */
@@ -289,14 +332,15 @@ async function build(root: string, p: Project, scheme: string | undefined, tools
         '-S', path.dirname(at), '-B', made, '-G', 'Unix Makefiles', '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
         // Both make files of their own as they build, which reading the code alone never does.
         '-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON', '-DCMAKE_UNITY_BUILD=OFF',
-        // On a Mac it finds this clang by itself, with the SDK it needs.
-        ...(process.platform === 'darwin' ? [] : [`-DCMAKE_C_COMPILER=${tools.clang}`, `-DCMAKE_CXX_COMPILER=${tools.clang}++`]),
+        // With developer tools it finds their clang by itself, with the SDK it needs.
+        ...(process.platform === 'darwin' && !tools.parses ? [] : [`-DCMAKE_C_COMPILER=${tools.clang}`, `-DCMAKE_CXX_COMPILER=${path.join(path.dirname(tools.clang), 'clang++')}`]),
       ], { cwd: root, ...o });
       if (done.code) return { store: path.join(out, 'index'), done, clean: new Set() };
       list = path.join(made, 'compile_commands.json');
     }
     const own = new Set(listRepoFiles(root));
-    return readEach(root, compileCommands(readText(list)).filter((c) => own.has(path.relative(root, c.file))), tools.clang, out, o);
+    const parser = tools.parses ? { reader: await builtReader(LIBCLANG_READER, tools, root, o.signal), library: tools.library } : undefined;
+    return readEach(root, compileCommands(readText(list)).filter((c) => own.has(path.relative(root, c.file))), tools.clang, out, o, undefined, parser);
   }
   if (p.kind === 'package') {
     const restore = keepResolved(path.join(at, 'Package.resolved'));
@@ -326,18 +370,23 @@ async function build(root: string, p: Project, scheme: string | undefined, tools
   }
 }
 
-/** The index as text, read by a small program compiled once per toolchain. */
-async function readIndex(tools: Toolchain, store: string, root: string, signal?: AbortSignal): Promise<string> {
-  const cache = path.join(path.dirname(compilerDir(root)), `reader-${hashText(`${INDEX_READER}\n${tools.clang}\n${process.arch}`)}`);
+/** One of the small C programs, compiled once per clang. */
+async function builtReader(source: string, tools: Toolchain, root: string, signal?: AbortSignal): Promise<string> {
+  const cache = path.join(path.dirname(compilerDir(root)), `reader-${hashText(`${source}\n${tools.clang}\n${process.arch}`)}`);
   if (!fs.existsSync(cache)) {
     fs.mkdirSync(path.dirname(cache), { recursive: true });
     const tmp = `${cache}.${crypto.randomUUID()}`;
     const sdk = await sdkRoot();
-    const made = await run(tools.clang, ['-O1', '-x', 'c', '-', '-o', tmp, ...(sdk ? ['-isysroot', sdk] : ['-ldl'])], { cwd: path.dirname(cache), input: INDEX_READER, signal });
-    if (made.code) throw new Error(`The program that reads the compiler's index couldn't be built:\n${errorOf(made.lines)}`);
+    const made = await run(tools.clang, ['-O1', '-x', 'c', '-', '-o', tmp, ...(sdk ? ['-isysroot', sdk] : ['-ldl'])], { cwd: path.dirname(cache), input: source, signal });
+    if (made.code) throw new Error(`The program that reads the compiler's findings couldn't be built:\n${errorOf(made.lines)}`);
     fs.renameSync(tmp, cache);
   }
-  const read = await run(cache, [tools.library, store, `${root}/`], { cwd: root, signal });
+  return cache;
+}
+
+/** The index as text. */
+async function readIndex(tools: Toolchain, store: string, root: string, signal?: AbortSignal): Promise<string> {
+  const read = await run(await builtReader(INDEX_READER, tools, root, signal), [tools.library, store, `${root}/`], { cwd: root, signal });
   if (read.code) throw new Error(`The compiler's index couldn't be read: ${read.lines.slice(-2).join(' ')}`);
   return read.lines.join('\n');
 }
@@ -346,14 +395,15 @@ async function readIndex(tools: Toolchain, store: string, root: string, signal?:
  * Builds what the person chose, and saves what the compiler says about each file that was compiled as it is now.
  * A build that fails partway still counts for the calls it shows (`CompiledFile.partial`).
  */
-export async function compileProject(rootDir: string, what: Pick<Build, 'path' | 'scheme'>, o: { signal?: AbortSignal; onProgress?: (text: string) => void } = {}): Promise<CompileResult> {
+export async function compileProject(rootDir: string, what: Pick<Build, 'path' | 'scheme'>, o: { signal?: AbortSignal; onProgress?: (text: string) => void; /** What reads C, C++ and Objective-C, instead of what would be found. */ cTools?: Toolchain } = {}): Promise<CompileResult> {
   const root = fs.realpathSync(rootDir);
   if (what.path === SHADERS.path) return compileShaders(root, o);
   const project = projectsIn(root).find((p) => p.path === what.path);
   if (!project) throw new Error(`There is nothing to build at "${what.path || '.'}".`);
   if (what.scheme && !project.schemes.includes(what.scheme)) throw new Error(`${project.path} has no scheme "${what.scheme}". It has: ${project.schemes.join(', ')}.`);
-  const tools = await findToolchain();
-  if (!tools) throw new Error(NO_TOOLCHAIN);
+  const cOnly = project.kind === 'cmake' || project.kind === 'commands';
+  const tools = cOnly ? o.cTools ?? await findCTools() : await findToolchain();
+  if (!tools) throw new Error(cOnly ? NO_CLANG : NO_TOOLCHAIN);
   await initTreeSitter();
 
   const sources = () => listRepoFiles(root).filter((f) => isCompiled(f) && !isMetal(f) && path.basename(f) !== 'Package.swift');
@@ -362,10 +412,10 @@ export async function compileProject(rootDir: string, what: Pick<Build, 'path' |
   let said = '';
   const say = (text: string | null) => { if (text && text !== said) o.onProgress?.((said = text)); };
   say('Starting the build');
-  const { store, done, clean } = await build(root, project, what.scheme, tools, path.join(compilerDir(root), `build-${id}`), { signal: o.signal, onLine: (line) => say(buildStep(line)) });
+  const { store, text, done, clean } = await build(root, project, what.scheme, tools, path.join(compilerDir(root), `build-${id}`), { signal: o.signal, onLine: (line) => say(buildStep(line)) });
 
   say('Reading what the compiler found');
-  const index = parseCompilerIndex(fs.existsSync(store) ? await readIndex(tools, store, root, o.signal) : '', root);
+  const index = parseCompilerIndex(text ?? (fs.existsSync(store) ? await readIndex(tools, store, root, o.signal) : ''), root);
   const facts = scanRepoFacts(root).fileFacts;
   // Only a file that is still what was compiled counts: not one edited while it built, nor one an earlier build
   // indexed and this one failed before reaching.

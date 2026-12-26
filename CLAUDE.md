@@ -163,9 +163,14 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   which shows what would run before a second click runs it (`POST /api/compiler`, only one of the builds `buildsIn`
   lists; one at a time). It builds with `swift build` or `xcodebuild`, unsigned; for a CMake project it runs `cmake`
   alone, and for that or a `compile_commands.json` it then has clang read each file (`-fsyntax-only`, 8 at a time), which
-  takes seconds where a build takes minutes. All of them leave the same index, in which a call from Swift to
-  Objective-C has the same id on both sides. A small C program that the toolchain's own clang compiles reads it (source
-  in the package as text, so there is no native dependency). What it says is saved per file with the
+  takes seconds where a build takes minutes. A Swift build and a Mac's clang leave the same index, in which a call from
+  Swift to Objective-C has the same id on both sides; a small C program that the toolchain's own clang compiles reads it.
+  Only Apple's and Swift's clang write that index, so on Linux C, C++ and Objective-C need no Swift: a second small C
+  program (`libclang-reader.ts`) parses each file with `libclang` and prints the same facts, with any clang that has its
+  `libclang` beside it (`clang-tools.ts`; on Ubuntu the packages `clang` and `libclang-dev`, the one thing to install). A
+  Mac whose developer tools hold no Swift falls back to Homebrew's LLVM. Both programs are source in the package as text, so there is no
+  native dependency. On leveldb the two give the same calls and rule out the same ones, except that `libclang` also reads
+  the headers of the repo that its build names as system ones. What it says is saved per file with the
   hash of what was compiled in `~/.cache/illuminate/builds/<hash of the repo's path>/`, outside the repo so results can't
   arrive in a commit; deleting that folder only means building again. `factsFor` in `check.ts` adds it to the facts
   while the files on both ends of a call are still as compiled: a call only the compiler shows is confirmed with the
