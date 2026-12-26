@@ -123,15 +123,37 @@ export function buildsIn(root: string): Build[] {
  * writes, or (`parses`) `libclang`, which reads the code itself.
  */
 export type Toolchain = { clang: string; library: string; parses?: true };
+/**
+ * The `usr` folder of the toolchain behind `swiftc` on Linux. swiftly puts only a launcher on the PATH, so the compiler
+ * says where it is. It is asked from the home folder, where swiftly picks the person's own default version.
+ */
+export async function linuxUsr(swiftc: string): Promise<string> {
+  try {
+    const { stdout } = await exec(swiftc, ['-print-target-info'], { cwd: os.homedir() });
+    return path.resolve(JSON.parse(stdout).paths.runtimeResourcePath, '../..'); // <usr>/lib/swift
+  } catch {
+    return path.dirname(path.dirname(fs.realpathSync(swiftc)));
+  }
+}
+/**
+ * Where `swift build` left its index in the folder it built into: its build systems differ (SwiftPM's own, and Swift
+ * Build from 6.4), so of the places they use, the one written last.
+ */
+export function swiftStore(out: string): string {
+  const products = path.join(out, 'out/Products');
+  const places = ['debug', 'out', ...(fs.existsSync(products) ? fs.readdirSync(products).map((p) => `out/Products/${p}`) : [])]
+    .map((p) => path.join(out, p, p === 'out' ? '' : 'index/store'));
+  const written = (store: string) => fs.statSync(path.join(store, 'v5/units'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  return places.reduce((newest, store) => (written(store) > written(newest) ? store : newest));
+}
 /** The Swift toolchain's clang and index library, or null when there is no toolchain. Never starts installing one. */
 async function toolchain(): Promise<Toolchain | null> {
   try {
-    let swiftc: string;
+    let usr: string;
     if (process.platform === 'darwin') {
       await exec('xcode-select', ['-p']); // without developer tools, xcrun would open a window offering to install them
-      swiftc = (await exec('xcrun', ['--find', 'swiftc'])).stdout.trim();
-    } else swiftc = fs.realpathSync((await exec('which', ['swiftc'])).stdout.trim());
-    const usr = path.dirname(path.dirname(swiftc));
+      usr = path.dirname(path.dirname((await exec('xcrun', ['--find', 'swiftc'])).stdout.trim()));
+    } else usr = await linuxUsr((await exec('which', ['swiftc'])).stdout.trim());
     const library = path.join(usr, 'lib', process.platform === 'darwin' ? 'libIndexStore.dylib' : 'libIndexStore.so');
     const clang = path.join(usr, 'bin/clang');
     return fs.existsSync(library) && fs.existsSync(clang) ? { clang, library } : null;
@@ -346,7 +368,7 @@ async function build(root: string, p: Project, scheme: string | undefined, tools
     const restore = keepResolved(path.join(at, 'Package.resolved'));
     try {
       const done = await run('swift', ['build', '--build-tests', '--enable-index-store', '--scratch-path', out], { cwd: at, ...o });
-      return { store: path.join(out, 'debug/index/store'), done };
+      return { store: swiftStore(out), done };
     } finally {
       restore();
     }
