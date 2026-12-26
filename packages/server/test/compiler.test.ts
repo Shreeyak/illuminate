@@ -430,7 +430,8 @@ describe.skipIf(!canBuild)('a real build', () => {
     expect(check(parsed.map, root).edges.e).toMatchObject({ status: 'confirmed', proof: 'compiler' });
   }, 180_000);
 
-  it('follows a call from Swift into Objective-C, and one back', async () => {
+  // Swift and Objective-C share objects only on Apple's systems.
+  it.skipIf(process.platform !== 'darwin')('follows a call from Swift into Objective-C, and one back', async () => {
     const root = put(temp(), {
       'Package.swift': '// swift-tools-version:5.5\nimport PackageDescription\nlet package = Package(name: "Shop", targets: [.target(name: "Till"), .target(name: "Shop", dependencies: ["Till"])])\n',
       'Sources/Till/include/Till.h': '#import <Foundation/Foundation.h>\n@protocol Clerk\n- (void)tillDidRing:(int)pence;\n@end\n@interface Till : NSObject\n- (void)ring:(int)pence for:(id<Clerk>)clerk;\n@end\nint till_count(void);\n',
