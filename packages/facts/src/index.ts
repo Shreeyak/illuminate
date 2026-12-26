@@ -1,5 +1,5 @@
 // @illuminate/facts: what the code says, read deterministically. Imports, symbols, calls, routes, table reads and writes,
-// and fetch → route links for TS/JS (oxc) and Python, Go, Swift, C, C++ and Objective-C (tree-sitter).
+// and fetch → route links for TS/JS (oxc) and Python, Go, Swift, C, C++, Objective-C and Metal (tree-sitter).
 // No model calls.
 export type * from './contracts/facts';
 export { carryResolver } from './facts/context';

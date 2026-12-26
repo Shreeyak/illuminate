@@ -311,11 +311,13 @@ function questionContext(map: CodeMap, report: CheckReport, selection: readonly 
   const all = [...Object.entries(report.nodes), ...Object.entries(report.edges), ...Object.entries(report.absences)];
   const unconfirmed = all.filter(([, c]) => c.status === 'unconfirmed').map(([id]) => id);
   const proposals = [...Object.entries(report.nodes), ...Object.entries(report.edges)].flatMap(([id, c]) => (c.proposal ? [`${id} (${c.proposal.kind}: ${c.proposal.state === 'done' ? 'now done in the code' : 'not done yet'})`] : []));
+  const slots = Object.entries(report.edges).flatMap(([id, c]) => (c.slots ?? []).map((s) => `${id} (${s.file}:${s.line}${s.unset.length ? `, never set: ${s.unset.join(', ')}` : ''}${s.extra.length ? `, set but not in the shader: ${s.extra.join(', ')}` : ''})`));
   return [
     '## The map (JSON)',
     JSON.stringify(map),
     unconfirmed.length ? `\nThe checker could not confirm: ${unconfirmed.join(', ')}. Don\'t rely on those without checking.` : '\nThe checker confirmed every claim in the map about the code as it is.',
     ...(proposals.length ? [`These are proposals, not code as it is; the checker says where each stands: ${proposals.join(', ')}.`] : []),
+    ...(slots.length ? [`On these arrows, the numbers the app sets for a Metal function's buffers and textures aren't the ones the function has, which is likely a bug: ${slots.join('; ')}.`] : []),
     ...changesContext(report),
     '',
     selection.length ? `## They selected\n${selection.map((s) => `- ${s.id}: ${s.label}`).join('\n')}` : '## They selected nothing (the question is about the whole map)',

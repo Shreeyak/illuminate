@@ -43,6 +43,9 @@ describe('a map of code that uses Metal', () => {
       'knead-fold': 'fact', 'crust-warmth': 'fact', 'start-knead': 'name', 'preview-crust': 'name', 'draw-show': 'name',
     });
     for (const id of ['start-knead', 'preview-crust', 'draw-show']) expect(report.edges[id]).toMatchObject({ status: 'confirmed', shader: true });
+    // Where the dough is kneaded, nothing sets the recipe. That is said of the arrow, which is still right.
+    expect(report.edges['start-knead']!.slots).toEqual([{ file: DOUGH, line: 17, extra: [], unset: ['buffer 2'] }]);
+    expect(report.edges['draw-show']!.slots).toBeUndefined();
     // No compiler looks inside a string for a name, so there is nothing to offer.
     expect(report.edges['start-knead']!.askCompiler).toBeUndefined();
   });

@@ -61,6 +61,11 @@ export type ClaimCheck = {
   askCompiler?: true | /** The Metal compiler: the call is from one shader's code to another's. */ 'metal';
   /** Matched by name, and what has the name is a string: the app's code says which Metal function to run that way. */
   shader?: true;
+  /**
+   * With `shader`: where the caller's file runs that function and the numbers it sets (`buffer 1`) aren't the ones the
+   * function has. A likely bug in the code, not in the map, so it changes nothing about the arrow's status.
+   */
+  slots?: { file: string; line: number; extra: string[]; unset: string[] }[];
 };
 /** What a map of a change is compared with. `commit` is null when `ref` names no commit in this repo. */
 export type SinceCheck = { ref: string; commit: string | null; date: string | null; subject: string | null };
@@ -484,7 +489,10 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     const [inMetal, toMetal] = [facts.bodyOf(from.symbol), reaches[1]!].map((id) => !!facts.get(fileOf(id))?.symbols.find((s) => s.id === id)?.metal);
     const ask = inMetal === toMetal && (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile, inMetal!);
     const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: inMetal ? 'metal' as const : true as const }), ...(may === 'shader' && proof === 'name' && { shader: true as const }) });
-    if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol, may === 'shader')) return unsure('name');
+    if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol, may === 'shader')) {
+      const slots = may === 'shader' ? (facts.get(fromFile)?.slots ?? []).filter((s) => reaches.includes(s.shader)).map(({ line, extra, unset }) => ({ file: fromFile, line, extra, unset })) : [];
+      return { ...unsure('name'), ...(slots.length && { slots }) };
+    }
     reasons.push(may === 'shader' ? `the cited lines don't name the shader ${to.symbol}; cite the line in ${from.symbol} with its name in quotes` : may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
     return unsure('fact');
   }

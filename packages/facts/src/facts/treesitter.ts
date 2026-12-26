@@ -1,10 +1,11 @@
-// Facts for Python, Go, Swift, C, C++ and Objective-C with web-tree-sitter. The runtime and grammars come pinned
+// Facts for Python, Go, Swift, C, C++, Objective-C and Metal with web-tree-sitter. The runtime and grammars come pinned
 // together from @vscode/tree-sitter-wasm (tree-sitter 0.25.1), except Swift's, which it doesn't have (see `grammars/`).
 // Loading is async (`initTreeSitter`, once per process);
 // after that every parse is synchronous, so these files go through the same sync scan, edit gate and PostToolUse
 // paths as TypeScript. Before it is loaded, these files simply have no facts.
 // Python and Go are read here. Swift is read in swift.ts, and its calls are linked in swift-link.ts; C, C++ and
-// Objective-C are read in c-family.ts (with objc.ts) and linked in c-family-link.ts.
+// Objective-C are read in c-family.ts (with objc.ts) and linked in c-family-link.ts. Metal is read
+// there too, and linked in metal-link.ts, wherever it is written: a `.metal` file, a header, or a string in the app's code.
 //
 // Produces the same `FileFacts` as the TypeScript extractor: imports (repo paths, else `vendor:<package>`), symbols
 // (functions, classes, methods; Go types), calls through import bindings and same-file/package definitions, routes
@@ -21,6 +22,7 @@ import { normalizePath } from '../imports';
 import { isCFamily, isShaderFile, readC } from './c-family';
 import { CProject } from './c-family-link';
 import { holdsMetal, isMetal, onlyShader, usesMetal } from './metal';
+import { slotMismatches } from './metal-slots';
 import { MetalProject, type Host } from './metal-link';
 import { readSwift } from './swift';
 import { SwiftProject, type SwiftSources } from './swift-link';
@@ -182,6 +184,12 @@ function shaderFacts(path: string, source: string, file: Host, ctx: LangContext,
   if (!file.shaders.length && !file.names.length) return;
   const project = metalProject(ctx);
   const maybe = new Map((facts.maybe ?? []).map((m) => [`${m.from}\u0000${m.to}`, m]));
+  if (file.names.length) {
+    const app = file.shaders.reduce((text, s) => text.slice(0, s.start) + text.slice(s.start, s.end).replace(/[^\n]/g, ' ') + text.slice(s.end), source);
+    const functions = facts.symbols.filter((s) => s.kind === 'function' || s.kind === 'method').map((s) => ({ name: s.name, ...s.span }));
+    const slots = slotMismatches(app, path.endsWith('.swift'), functions, (name) => project.declared(path, name));
+    if (slots.length) facts.slots = slots.map(({ at, ...rest }) => ({ ...rest, line: source.slice(0, at).split('\n').length }));
+  }
   for (const shader of project.shadersIn(file, source)) {
     const own: FileFacts = { ...facts, symbols: [], calls: [], maybe: [], writes: [], reads: [] };
     ownFacts(path, shader, own, null, true);

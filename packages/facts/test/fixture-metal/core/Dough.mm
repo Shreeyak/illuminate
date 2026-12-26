@@ -17,6 +17,7 @@ class Dough {
     [encoder setComputePipelineState:knead_];
     [encoder setBuffer:flour offset:0 atIndex:0];
     [encoder setBuffer:dough offset:0 atIndex:1];
+    [encoder dispatchThreads:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(8, 1, 1)];
     napkin_ = fold(1, 2);
     [encoder endEncoding];
   }

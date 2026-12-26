@@ -3,7 +3,8 @@
 // code (package manifests, macros, plugins, build scripts), and can take minutes. It builds with the project's own tools
 // into illuminate's cache folder, never the repo, reads the index the compiler leaves there (`compiler-index-reader.ts`),
 // and saves what it says about each file for the checker, which uses it for as long as the file stays as it was compiled
-// (`compiled.ts` in core).
+// (`compiled.ts` in core). The Metal compiler is asked about shaders in the same way, apart from any build
+// (`metal-shaders.ts`): it reads them, takes seconds, and runs nothing of the project.
 import { execFile, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';

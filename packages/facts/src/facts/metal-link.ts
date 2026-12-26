@@ -9,6 +9,7 @@ import { isCFamily, isHeader, isShaderFile, readC, type CFile } from './c-family
 import { CProject, shared, type CSources } from './c-family-link';
 import { hashText } from './hash';
 import { isMetal, onlyShader, type ShaderText } from './metal';
+import { slotsOf, type Slots } from './metal-slots';
 
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
 /** What a file of the app says that matters here, in any of its languages. */
@@ -82,6 +83,17 @@ export class MetalProject {
     const host = isShaderFile(path, source) ? null : this.sources.host(path, source);
     const read = host ? this.shadersIn(host, source) : [this.files.load(path, source)!];
     return read.flatMap((f) => f.functions.filter((x) => x.shader && x.name === name).map((x) => `${path}#${x.symbol.name}`));
+  }
+
+  /** The one shader some code in `path` means by a name, with the numbers its buffers and textures have. */
+  declared(path: string, name: string): { id: string; slots: Slots | null } | null {
+    const [id, other] = this.named(path, name);
+    if (!id || other) return null;
+    const file = id.slice(0, id.indexOf('#'));
+    const source = this.sources.read?.(file) ?? '';
+    const host = isShaderFile(file, source) ? null : this.sources.host(file, source);
+    const own = (host ? this.shadersIn(host, source) : [this.files.load(file, source)!]).flatMap((f) => f.functions).find((x) => `${file}#${x.symbol.name}` === id);
+    return { id, slots: own ? slotsOf(source.slice(own.symbol.start, own.symbol.end), name) : null };
   }
 
   /**

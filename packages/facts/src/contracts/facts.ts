@@ -61,6 +61,12 @@ export type FileFacts = {
    * how an app says what the GPU runs.
    */
   maybe?: { from: string; to: string; shader?: true }[];
+  /**
+   * Where this file's code runs a Metal function and the numbers it sets (`buffer 1`, `texture 0`) aren't the ones the
+   * function has: `extra` are set and not in it, `unset` are in it and never set. `line`: where its pipeline is chosen.
+   * Only where the code leaves no doubt; none here doesn't mean they agree.
+   */
+  slots?: { shader: string; line: number; extra: string[]; unset: string[] }[];
   routes: RouteFact[];
   entries: EntryFact[];
 };

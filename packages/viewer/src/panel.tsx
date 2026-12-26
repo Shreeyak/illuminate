@@ -511,6 +511,12 @@ export function Selected({ mapId, map, report, ids, area, onClose, extra }: { ma
         </p>
       )}
       {c && 'proof' in c && c.proof === 'name' && c.shader && <p className="muted small">Matched by name: the code here has this shader's name in quotes, which is how an app says what the GPU should run. The name is only looked up while the app runs, so nothing in the code ties the two together for certain.</p>}
+      {c && 'slots' in c && c.slots?.map((s) => (
+        <div key={s.line} className="warn small">
+          The numbers don't match where this shader runs, at line {s.line} of <code>{s.file}</code>:{' '}
+          {[s.unset.length && `the shader has ${s.unset.join(', ')}, which the code there never sets`, s.extra.length && `the code there sets ${s.extra.join(', ')}, which the shader doesn't have`].filter(Boolean).join('; ')}.
+        </div>
+      ))}
       {c && 'proof' in c && c.proof === 'name' && !c.shader && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.{!c.askCompiler && change?.kind !== 'removed' && ' The last build couldn\'t settle it either: usually the call goes through a protocol or a method that can be overridden, so which one runs is only decided while the app runs. It can also be a function that is handed over here and called elsewhere, or be in a C++ template or in code that build left out.'}</p>}
       {c && 'proof' in c && c.proof === 'compiler' && <p className="muted small">Confirmed by the compiler, from the last build of this code.</p>}
       {c && c.status === 'unconfirmed' && <div className="warn small">Couldn't confirm against the code: {c.reasons.join('; ')}</div>}
