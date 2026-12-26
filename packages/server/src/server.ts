@@ -160,8 +160,9 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const store = createStore(root);
   const jobs = new Map<string, JobState>();
   const failures = new Map<string, { question: string; error: string }>();
-  // Answers and where each fix stands are saved with the map. Only what Undo needs (the files as they were) stays in
-  // memory, so after a restart an applied fix shows as applied, without Undo.
+  // Answers and where each fix stands are saved with the map. Undo works from what is
+  // kept here, so after a restart an applied fix shows as applied, without Undo. (The copy applyFix leaves on disk is
+  // for putting files back by hand.)
   const applied = new Map<string, { mapId: string; applied: AppliedFix; mapBefore: CodeMap }>();
   /** The proposal behind a fix that is still waiting for approval, or null. */
   const pending = (stored: StoredMap, fixId: string): FixProposal | null =>

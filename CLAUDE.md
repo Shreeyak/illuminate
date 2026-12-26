@@ -557,9 +557,11 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
 - **Fix** (`fixes.ts`): `proposeFix` records file hashes → `applyFix` writes only if they still match →
   `connectAfterFix` draws the new edge and closes the gaps it fills → `undoFix`.
 - **Serve** (`server.ts`, `store.ts`): maps persist as `<repo>/.illuminate/maps/<id>.json`, with their answers and where
-  each fix stands. Jobs and Undo data (the files before a fix) are in memory only. Binds 127.0.0.1, requires a token,
-  checks Host and Origin; the viewer gets job progress over the WebSocket. Open WebSockets also count as open tabs: with `autoStop` (the CLI and the channel set it; the channel
-  after 5 s) the server stops itself once none are open and no job is running, and `POST /api/stop` is the page's Stop
+  each fix stands. Jobs are in memory only. Undo works from memory too, so it ends with the server; `applyFix` also
+  writes the files as they were to `.illuminate/fixes/<fix id>/originals.json` (kept out of git), which nothing reads: it
+  is for putting them back by hand, and Undo deletes it. Binds 127.0.0.1, requires a token, checks Host and Origin; the
+  viewer gets job progress over the WebSocket. Open WebSockets also count as open tabs: with `autoStop` (the CLI and the
+  channel set it; the channel after 5 s) the server stops itself once none are open and no job is running, and `POST /api/stop` is the page's Stop
   button. Tabs learn it stopped from WebSocket close code 4000 (`STOPPED_CLOSE_CODE`), so every page must keep one
   open; they then try `window.close()` (browsers allow it only for a tab with one page of history) and otherwise say
   illuminate stopped. In the channel, a stopped page server ends any listening call (Claude is told not to listen
