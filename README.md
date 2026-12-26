@@ -67,6 +67,9 @@ the map and illuminate marks which proposed parts are now in the code.
 You need Claude Code (2.1.275 or later) or Codex, and Node 20.19 or later. There's no API key to set up: illuminate
 uses your agent's own session and sign-in.
 
+On Linux, checking C, C++ or Objective-C calls with the compiler also needs clang and its library, `libclang`
+(Ubuntu: `sudo apt install clang libclang1`). Swift isn't needed for it.
+
 **Have your agent install it.** Paste this into Claude Code or Codex:
 
 ```

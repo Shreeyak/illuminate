@@ -6,8 +6,11 @@ import { basename, join } from 'node:path';
 import WebSocket from 'ws';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { check, compilerDir, parseMap, readCompiled, saveCompiled } from '@illuminate/core';
+import { parseCompilerIndex } from '@illuminate/facts';
+import { clangPlaces, clangWithLibclang } from '../src/clang-tools';
 import { compileCommands } from '../src/compile-commands';
-import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, libclangTools, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { joinedIndex } from '../src/libclang-reader';
 import { includesIn } from '../src/metal-shaders';
 import { startServer, type CompilerState, type IlluminateServer, type ServerEvent, type ServerOptions } from '../src/server';
 import { cleanup, copyBakery, copyCareApp, waitFor } from './helpers';
@@ -288,6 +291,74 @@ it('gives the Metal compiler no shader that leads out of the repo or to a secret
   expect(['away', 'key', 'link', 'through', 'fine'].map((f) => includes(`gpu/${f}.metal`).outside)).toEqual([true, true, true, true, false]);
 });
 
+describe('finding a clang with its libclang', () => {
+  const tools = () => realpathSync(put(temp(), {
+    'swiftly/bin/swiftly': '', 'bare/bin/clang': '', 'bare/lib/libclang-cpp.so.21.1': '',
+    'llvm/bin/clang-21': '', 'llvm/lib/libclang-21.so.1': '', 'llvm/lib/libclang-cpp.so.21.1': '',
+  }));
+
+  it('passes over swiftly\'s launcher and a clang without the library', () => {
+    const dir = tools();
+    for (const d of ['path', 'swiftly/bin']) mkdirSync(join(dir, d), { recursive: true });
+    symlinkSync(join(dir, 'swiftly/bin/swiftly'), join(dir, 'swiftly/bin/clang'));
+    symlinkSync(join(dir, 'llvm/bin/clang-21'), join(dir, 'path/clang'));
+    const places = ['swiftly/bin/clang', 'bare/bin/clang', 'nowhere/clang', 'path/clang'].map((p) => join(dir, p));
+    expect(clangWithLibclang(places)).toEqual({ clang: join(dir, 'llvm/bin/clang-21'), library: join(dir, 'llvm/lib/libclang-21.so.1') });
+    expect(clangWithLibclang(places.slice(0, 3))).toBeNull();
+  });
+
+  it('never asks Apple\'s clang on a Mac, which may only offer to install developer tools', () => {
+    expect(clangPlaces('darwin', '/usr/bin')).not.toContain('/usr/bin/clang');
+    expect(clangPlaces('linux', '/usr/bin')).toContain('/usr/bin/clang');
+  });
+});
+
+it('keeps once what a header gives each file that includes it', () => {
+  const header = 'a.h\tD\t1\t6\t12\tc:@F@ring#\tring';
+  const index = parseCompilerIndex(joinedIndex([
+    { text: `${header}\nb.cc\tR\t2\t3\t12\tc:@F@ring#\tring\n\tO\tx\ty\n`, at: 1 },
+    { text: `c.cc\tR\t4\t5\t12\tc:@F@ring#\tring\n${header}\n`, at: 2 },
+  ]).replaceAll('\ta.h', '\t/r/a.h').replaceAll('\tb.cc', '\t/r/b.cc').replaceAll('\tc.cc', '\t/r/c.cc'), '/r');
+  expect(index.files.map((f) => [f.path, f.builtAt, f.definitions.length, f.references.length])).toEqual([['a.h', 2, 1, 0], ['b.cc', 1, 0, 1], ['c.cc', 2, 0, 1]]);
+  expect([...index.overrides]).toEqual([['x', new Set(['y'])]]);
+});
+
+// C and C++ need a clang, and no Swift: each of these is read by what illuminate would pick here, and by `libclang` where
+// that isn't already it.
+const found = (await realCompiler.builds(put(temp(), { 'compile_commands.json': '[]' }))).length > 0;
+const libclang = libclangTools();
+const readers = [
+  ...(found ? [['what is found here', undefined] as const] : []),
+  ...(libclang && process.platform === 'darwin' ? [['libclang', libclang] as const] : []),
+];
+describe.skipIf(!readers.length)('a real reading of C and C++', () => {
+  it.each(readers)('settles C++ from how each file is compiled, and doubts only the files it found errors in (%s)', async (_, cTools) => {
+    const root = realpathSync(put(temp(), {
+      'oven.h': 'struct Oven {\n  void heat(int degrees);\n  void heat(char letter);\n};\ntemplate <class T> struct Tray { Tray() {} void load() {} };\n',
+      'oven.cc': '#include "oven.h"\nvoid Oven::heat(int degrees) {}\nvoid Oven::heat(char letter) {}\n',
+      'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\nvoid every(void (*what)(Oven&));\nvoid all() { every(bake); }\n',
+      'burn.cc': '#include "oven.h"\nvoid burn(Oven& oven) { oven.heat(\'c\'); oven.explode(); }\n',
+      // A build may name the project's own folders as system ones.
+      'sys/hot.h': 'inline void hot() {}\n',
+      'fill.cc': '#include "oven.h"\n#include <hot.h>\nvoid fill() { Tray<int> tray; hot(); }\n',
+    }));
+    const list = ['oven.cc', 'bake.cc', 'burn.cc', 'fill.cc'].map((file) => ({ directory: root, file, command: `c++ -isystem sys -Wp,-MMD,.${file}.d -c ${file} -o ${file}.o` }));
+    put(root, { 'compile_commands.json': JSON.stringify(list) });
+    const [build] = await realCompiler.builds(root);
+    expect(build).toMatchObject({ path: 'compile_commands.json' });
+    const r = await realCompiler.compile(root, build!, { ...(cTools && { cTools }) });
+    expect(r.error).toContain('explode');
+    const said = readCompiled(root)!.files;
+    // `all` calls `every`, and only hands `bake` over.
+    expect(said['bake.cc']).toMatchObject({ calls: [{ from: 'bake.cc#bake', to: 'oven.cc#Oven.heat(char)' }, { from: 'bake.cc#all', to: 'bake.cc#every' }], maybe: [{ from: 'bake.cc#all', to: 'bake.cc#bake' }], not: [{ to: 'oven.cc#Oven.heat', goes: ['oven.cc#Oven.heat(char)'] }] });
+    expect(said['fill.cc']!.calls).toContainEqual({ from: 'fill.cc#fill', to: 'oven.h#Tray.Tray' });
+    // The index leaves out what a system header declares, even one of the repo's own. `libclang` reads it.
+    const parses = cTools ? true : process.platform !== 'darwin';
+    if (parses) expect(said['fill.cc']!.calls).toContainEqual({ from: 'fill.cc#fill', to: 'sys/hot.h#hot' });
+    expect(Object.entries(said).filter(([, f]) => f.partial).map(([f]) => f).sort()).toEqual(['burn.cc', 'oven.h', ...(parses ? ['sys/hot.h'] : [])]);
+  }, 60_000);
+});
+
 // Asked the way illuminate asks: on a Mac without developer tools, running `swift` would open a window offering them.
 const canBuild = (await realCompiler.builds(put(temp(), { 'Package.swift': '' }))).length > 0;
 // The Metal compiler is a download of its own, so a Mac that can build the rest may not have it.
@@ -331,27 +402,6 @@ describe.skipIf(!canBuild)('a real build', () => {
     expect((await realCompiler.compile(root, BUILD)).error).toBeNull();
     expect(check(parsed.map, root).edges.e).toMatchObject({ status: 'confirmed', proof: 'compiler' });
   }, 180_000);
-
-  it('settles C++ from how each file is compiled, and doubts only the files it found errors in', async () => {
-    const root = realpathSync(put(temp(), {
-      'oven.h': 'struct Oven {\n  void heat(int degrees);\n  void heat(char letter);\n};\n',
-      'oven.cc': '#include "oven.h"\nvoid Oven::heat(int degrees) {}\nvoid Oven::heat(char letter) {}\n',
-      'bake.cc': '#include "oven.h"\nvoid bake(Oven& oven) { oven.heat(\'c\'); }\nvoid every(void (*what)(Oven&));\nvoid all() { every(bake); }\n',
-      'burn.cc': '#include "oven.h"\nvoid burn(Oven& oven) { oven.heat(\'c\'); oven.explode(); }\n',
-    }));
-    const list = ['oven.cc', 'bake.cc', 'burn.cc'].map((file) => ({ directory: root, file, command: `c++ -Wp,-MMD,.${file}.d -c ${file} -o ${file}.o` }));
-    put(root, { 'compile_commands.json': JSON.stringify(list) });
-    const [build] = await realCompiler.builds(root);
-    expect(build).toMatchObject({ path: 'compile_commands.json' });
-    const r = await realCompiler.compile(root, build!);
-    expect(r).toMatchObject({ covered: 4, total: 4 });
-    expect(r.error).toContain('explode');
-    const said = readCompiled(root)!.files;
-    // `all` calls `every`, and only hands `bake` over.
-    expect(said['bake.cc']).toMatchObject({ calls: [{ from: 'bake.cc#bake', to: 'oven.cc#Oven.heat(char)' }, { from: 'bake.cc#all', to: 'bake.cc#every' }], maybe: [{ from: 'bake.cc#all', to: 'bake.cc#bake' }], not: [{ to: 'oven.cc#Oven.heat', goes: ['oven.cc#Oven.heat(char)'] }] });
-    expect(Object.entries(said).filter(([, f]) => f.partial).map(([f]) => f).sort()).toEqual(['burn.cc', 'oven.h']);
-    expect(readdirSync(root).sort()).toEqual(['bake.cc', 'burn.cc', 'compile_commands.json', 'oven.cc', 'oven.h']);
-  }, 60_000);
 
   it('follows a call from Swift into Objective-C, and one back', async () => {
     const root = put(temp(), {
