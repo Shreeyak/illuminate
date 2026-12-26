@@ -10,8 +10,8 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, openable, openableAreas, readCapture, readCompiled, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
-import { initTreeSitter, isCompiled } from '@illuminate/facts';
+import { QUESTION_MAX, capturePaths, check, codeForNotes, codeOf, createRepoReader, openable, openableAreas, readCapture, readCompiled, repoImage, variantsOf, type CheckReport, type CodeMap, type Inside, type OpenableOptions, type VariantCandidates } from '@illuminate/core';
+import { holdsMetal, initTreeSitter, isCompiled, isMetal } from '@illuminate/facts';
 import { sdkAgent, type Agent, type Progress } from './agent';
 import { realCompiler, type Build, type Compiler, type CompileResult } from './compiler';
 import { answer, type Answer, type Selection } from './explainer';
@@ -269,7 +269,9 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   /** Null for a map without code a compiler here can read, or where nothing can be built. */
   function compilerFor(map: CodeMap): CompilerState | null {
     const cited = map.edges.flatMap((e) => e.evidence.map((x) => x.file).filter(isCompiled));
-    const offered = cited.every((f) => f.endsWith('.swift')) ? builds.filter((b) => !b.cOnly) : builds;
+    const repo = createRepoReader(root);
+    const inMetal = cited.some((f) => isMetal(f) || holdsMetal(repo.text(f) ?? ''));
+    const offered = builds.filter((b) => (b.metal ? inMetal : !(b.cOnly && cited.every((f) => f.endsWith('.swift')))));
     return cited.length && offered.length ? { ...compilerNow(), builds: offered } : null;
   }
   /** Builds what the person said yes to. The pages check their maps again when it ends (`recheck`). */

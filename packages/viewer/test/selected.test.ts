@@ -66,6 +66,16 @@ describe('asking the compiler', () => {
     expect(asking).toContain('Shop (Shop.xcodeproj)'); // the other thing it could build
   });
 
+  it('has the Metal compiler for a call between shaders, and the project\'s own build for any other', () => {
+    const shaders = { path: '*.metal', label: 'The Metal shaders', command: 'metal -fsyntax-only', metal: true as const };
+    const offer = (ask: true | 'metal') => renderToStaticMarkup(createElement(CompilerCard, { check: { status: 'confirmed', proof: 'name', evidence: [], reasons: [], askCompiler: ask }, compiler: { ...idle, builds: [...builds, shaders] }, asking: true }));
+    expect(offer('metal')).toContain('metal -fsyntax-only');
+    expect(offer('metal')).toContain('Nothing of the project runs');
+    expect(offer('metal')).not.toContain('swift build');
+    expect(offer(true)).toContain('swift build');
+    expect(offer(true)).not.toContain('The Metal shaders');
+  });
+
   it('says how the build is going, and why the last one stopped', () => {
     const building = card({ ...idle, building: { label: 'x', text: 'Compiling Oven (3 of 9)', startedAt: Date.now() } });
     expect(building).toContain('Compiling Oven (3 of 9)');

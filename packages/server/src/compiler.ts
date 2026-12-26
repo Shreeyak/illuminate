@@ -11,9 +11,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { compilerDir, readCompiled, saveCompiled, withEarlier } from '@illuminate/core';
-import { compiledCalls, hashText, initTreeSitter, isCompiled, listRepoFiles, parseCompilerIndex, scanRepoFacts } from '@illuminate/facts';
+import { compiledCalls, hashText, initTreeSitter, isCompiled, isMetal, listRepoFiles, parseCompilerIndex, scanRepoFacts, type CompiledCalls } from '@illuminate/facts';
 import { compileCommands, type CompileCommand } from './compile-commands';
 import { INDEX_READER } from './compiler-index-reader';
+import { callsInStrings, hasShaders, includeDirs, shadersIn } from './metal-shaders';
 
 const exec = promisify(execFile);
 
@@ -28,15 +29,21 @@ export type Project = {
   schemes: string[];
 };
 /** One build the person can say yes to: what is built, and the command, as someone would type it. */
-export type Build = { path: string; scheme?: string; label: string; command: string; /** Compiles no Swift: only C, C++ and Objective-C. */ cOnly?: true };
+export type Build = { path: string; scheme?: string; label: string; command: string; /** Compiles no Swift: only C, C++ and Objective-C. */ cOnly?: true; /** Has the Metal compiler read the shaders, and nothing else. */ metal?: true };
+/** Not a project: every shader in the repo, however it is built. The path is no folder's name, so it is no project's either. */
+export const SHADERS: Build = { path: '*.metal', label: 'The Metal shaders', command: 'metal -fsyntax-only (each shader, also those in strings)', metal: true };
 export type CompileResult = {
-  /** How many of the repo's Swift, C, C++ and Objective-C files the compiler has now said something about, as they are now. */
+  /**
+   * How many of the repo's Swift, C, C++ and Objective-C files the compiler has now said something about, as they are now;
+   * for the Metal compiler, of the files with a shader.
+   */
   covered: number;
   total: number;
   /** Why the build stopped, when it did. What was compiled before that still counts. */
   error: string | null;
 };
 
+const NO_TOOLCHAIN = 'No Swift toolchain was found. Install Xcode (or swift.org\'s toolchain on Linux), then try again.';
 const SKIP = /^(?:\..*|node_modules|Pods|Carthage|DerivedData|build|checkouts)$/;
 const DEPTH = 3;
 const readText = (file: string) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
@@ -129,14 +136,27 @@ async function findCMake(): Promise<string | null> {
   const app = '/Applications/CMake.app/Contents/bin/cmake';
   return exec('which', ['cmake']).then((r) => r.stdout.trim(), () => (fs.existsSync(app) ? app : null));
 }
+/** The Metal compiler, which Xcode downloads by itself: without it there is one that only says so. */
+async function findMetal(): Promise<string | null> {
+  if (process.platform !== 'darwin') return null;
+  try {
+    await exec('xcode-select', ['-p']);
+    const metal = (await exec('xcrun', ['--find', 'metal'])).stdout.trim();
+    await exec(metal, ['--version']);
+    return metal;
+  } catch {
+    return null;
+  }
+}
 /** What the server asks of a compiler; tests give it a scripted one. `builds` is empty where nothing can be built. */
 export type Compiler = { builds(root: string): Promise<Build[]>; compile: typeof compileProject };
 export const realCompiler: Compiler = {
   builds: async (root) => {
     const builds = buildsIn(root);
-    if (!builds.length || !(await findToolchain())) return [];
+    if (!(await findToolchain())) return [];
     const isCMake = (b: Build) => path.basename(b.path) === 'CMakeLists.txt';
-    return builds.some(isCMake) && !(await findCMake()) ? builds.filter((b) => !isCMake(b)) : builds;
+    const shaders = (await findMetal()) && (await hasShaders(root)) ? [SHADERS] : [];
+    return [...(builds.some(isCMake) && !(await findCMake()) ? builds.filter((b) => !isCMake(b)) : builds), ...shaders];
   },
   compile: (root, what, o) => compileProject(root, what, o),
 };
@@ -229,8 +249,11 @@ type Built = { store: string; done: Run; clean?: ReadonlySet<string> };
 
 const sdkRoot = async () => (process.platform === 'darwin' ? (await exec('xcrun', ['--show-sdk-path'])).stdout.trim() : null);
 
-/** Has clang read each file as the project compiles it, for the index alone: far quicker than building. */
-async function readEach(root: string, commands: readonly CompileCommand[], tools: Toolchain, out: string, o: Watch): Promise<Built> {
+/**
+ * Has clang read each file as the project compiles it, for the index alone: far quicker than building. `otherwise`: options
+ * to add for a file it finds errors in, to try once more.
+ */
+async function readEach(root: string, commands: readonly CompileCommand[], clang: string, out: string, o: Watch, otherwise?: readonly string[]): Promise<Built> {
   const store = path.join(out, 'index');
   // Named by their place in the list, so what an earlier list left would look like this one's.
   fs.rmSync(store, { recursive: true, force: true });
@@ -242,9 +265,10 @@ async function readEach(root: string, commands: readonly CompileCommand[], tools
     for (let i = next++; i < commands.length; i = next++) {
       const { file, directory, args } = commands[i]!;
       o.onLine?.(`[${i + 1}/${commands.length}] Compiling ${path.basename(file)}`);
-      const r = await run(tools.clang, [...args, '-w', '-fsyntax-only', '-index-store-path', store, '-index-ignore-system-symbols', '-index-unit-output-path', `${i}.o`], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) })
+      const read = (more: readonly string[] = []) => run(clang, [...more, ...args, '-w', '-fsyntax-only', '-index-store-path', store, '-index-ignore-system-symbols', '-index-unit-output-path', `${i}.o`], { cwd: directory, signal: o.signal, ...(sdk && { env: { SDKROOT: sdk } }) })
         .catch((err: Error) => { o.signal?.throwIfAborted(); return { code: 1, lines: [`error: ${err.message}`] }; });
-      if (r.code) { failed.add(file); lines.push(...r.lines); }
+      const r = await read();
+      if (r.code && !(otherwise && !(await read(otherwise)).code)) { failed.add(file); lines.push(...r.lines); }
     }
   };
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, os.availableParallelism()) }, work));
@@ -271,7 +295,7 @@ async function build(root: string, p: Project, scheme: string | undefined, tools
       list = path.join(made, 'compile_commands.json');
     }
     const own = new Set(listRepoFiles(root));
-    return readEach(root, compileCommands(readText(list)).filter((c) => own.has(path.relative(root, c.file))), tools, out, o);
+    return readEach(root, compileCommands(readText(list)).filter((c) => own.has(path.relative(root, c.file))), tools.clang, out, o);
   }
   if (p.kind === 'package') {
     const restore = keepResolved(path.join(at, 'Package.resolved'));
@@ -323,14 +347,15 @@ async function readIndex(tools: Toolchain, store: string, root: string, signal?:
  */
 export async function compileProject(rootDir: string, what: Pick<Build, 'path' | 'scheme'>, o: { signal?: AbortSignal; onProgress?: (text: string) => void } = {}): Promise<CompileResult> {
   const root = fs.realpathSync(rootDir);
+  if (what.path === SHADERS.path) return compileShaders(root, o);
   const project = projectsIn(root).find((p) => p.path === what.path);
   if (!project) throw new Error(`There is nothing to build at "${what.path || '.'}".`);
   if (what.scheme && !project.schemes.includes(what.scheme)) throw new Error(`${project.path} has no scheme "${what.scheme}". It has: ${project.schemes.join(', ')}.`);
   const tools = await findToolchain();
-  if (!tools) throw new Error('No Swift toolchain was found. Install Xcode (or swift.org\'s toolchain on Linux), then try again.');
+  if (!tools) throw new Error(NO_TOOLCHAIN);
   await initTreeSitter();
 
-  const sources = () => listRepoFiles(root).filter((f) => isCompiled(f) && path.basename(f) !== 'Package.swift');
+  const sources = () => listRepoFiles(root).filter((f) => isCompiled(f) && !isMetal(f) && path.basename(f) !== 'Package.swift');
   const before = new Map(sources().map((f) => [f, hashText(readText(path.join(root, f)))]));
   const id = crypto.createHash('sha256').update(`${project.path}\n${what.scheme ?? ''}`).digest('hex').slice(0, 8);
   let said = '';
@@ -346,10 +371,66 @@ export async function compileProject(rootDir: string, what: Pick<Build, 'path' |
   const current = (f: string, builtAt: number) => { try { return !!facts[f] && before.get(f) === facts[f]!.hash && builtAt >= fs.statSync(path.join(root, f)).mtimeMs; } catch { return false; } };
   const found = compiledCalls({ ...index, files: index.files.filter((f) => current(f.path, f.builtAt)) }, facts, (f) => readText(path.join(root, f)));
   if (done.code) for (const [f, file] of Object.entries(found)) if (!clean?.has(f)) file.partial = true;
-  const files = withEarlier(found, readCompiled(root)?.files ?? {}, (f) => facts[f]?.hash);
+  const saved = readCompiled(root);
+  const files = withEarlier(found, saved?.files ?? {}, (f) => facts[f]?.hash);
   const all = sources();
-  if (Object.keys(files).length) saveCompiled(root, files);
+  if (Object.keys(files).length) saveCompiled(root, files, saved?.shaders);
   const covered = all.filter((f) => files[f]).length;
   const error = done.code ? errorOf(done.lines) || 'The build failed.' : covered ? null : 'The build finished, but compiled none of this repo\'s Swift, C, C++ or Objective-C files.';
   return { covered, total: all.length, error };
+}
+
+/** Has the Metal compiler read every shader, for what it knows of the calls between them. None of the project's own code runs. */
+async function compileShaders(root: string, o: { signal?: AbortSignal; onProgress?: (text: string) => void }): Promise<CompileResult> {
+  const [tools, metal] = [await findToolchain(), await findMetal()];
+  if (!tools) throw new Error(NO_TOOLCHAIN);
+  if (!metal) throw new Error('The Metal compiler wasn\'t found. Install it with "xcodebuild -downloadComponent MetalToolchain", then try again.');
+  await initTreeSitter();
+  o.onProgress?.('Finding the shaders');
+  const before = new Map(listRepoFiles(root).filter(isCompiled).map((f) => [f, hashText(readText(path.join(root, f)))]));
+  const { files, strings } = shadersIn(root);
+  const all = unique([...files, ...strings.map((s) => s.file)]);
+  const out = path.join(compilerDir(root), 'build-metal');
+  // Each string in a folder of its own: a file can have several.
+  fs.rmSync(path.join(out, 'strings'), { recursive: true, force: true });
+  fs.mkdirSync(path.join(out, 'strings'), { recursive: true });
+  const written = fs.realpathSync(path.join(out, 'strings')); // as the index will name it
+  strings.forEach((s, i) => {
+    const to = path.join(written, String(i), s.file);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, s.text);
+  });
+  const dirs = includeDirs(root, files).flatMap((d) => ['-I', path.join(root, d)]);
+  const command = (dir: string, file: string): CompileCommand => ({ file: path.join(dir, file), directory: dir, args: ['-x', 'metal', path.join(dir, file), ...dirs] });
+  const read = async (dir: string, list: readonly string[], to: string) => {
+    if (!list.length) return { done: { code: 0, lines: [] }, clean: new Set<string>(), index: parseCompilerIndex('', dir) };
+    // Read for the Mac, and what that can't take for an iPhone: a few features are only on one of them.
+    const { store, done, clean } = await readEach(dir, list.map((f) => command(dir, f)), metal, path.join(out, to), { signal: o.signal, onLine: (line) => o.onProgress?.(buildStep(line) ?? line) }, ['-target', 'air64-apple-ios18.0']);
+    return { done, clean: clean!, index: parseCompilerIndex(fs.existsSync(store) ? await readIndex(tools, store, dir, o.signal) : '', dir) };
+  };
+  const inFiles = await read(root, files, 'files');
+  const inStrings = await read(written, strings.map((s, i) => `${i}/${s.file}`), 'in-strings');
+
+  o.onProgress?.('Reading what the compiler found');
+  const facts = Object.fromEntries(Object.entries(scanRepoFacts(root).fileFacts).filter(([f, own]) => before.get(f) === own.hash));
+  const found: CompiledCalls = compiledCalls({ ...inFiles.index, files: inFiles.index.files.filter((f) => facts[f.path]) }, facts, (f) => readText(path.join(root, f)));
+  if (inFiles.done.code) for (const [f, file] of Object.entries(found)) if (!inFiles.clean.has(f)) file.partial = true;
+  Object.assign(found, callsInStrings(strings.map((shader, i) => {
+    const at = `${i}/${shader.file}`;
+    return { shader, index: inStrings.index.files.find((f) => f.path === at) ?? null, clean: inStrings.clean.has(at) };
+  }), facts));
+  const saved = readCompiled(root);
+  const shaders = withEarlier(found, saved?.shaders ?? {}, (f) => facts[f]?.hash);
+  if (Object.keys(shaders).length) saveCompiled(root, saved?.files ?? {}, shaders);
+  // Said about the file in the repo, not the copy that was read. A string that includes nothing is a part the app puts
+  // together with others before it compiles them, so errors in it by itself are none of the project's.
+  const lines = [
+    ...inFiles.done.lines.map((l) => l.replace(`${root}/`, '')),
+    ...inStrings.done.lines.flatMap((l) => {
+      const [, i, said] = l.startsWith(`${written}/`) ? /^(\d+)\/(.*)$/s.exec(l.slice(written.length + 1)) ?? [] : [];
+      return said && strings[Number(i)]!.text.includes('<metal_') ? [said] : [];
+    }),
+  ];
+  const error = lines.length ? errorOf(lines) : all.length ? null : 'There are no Metal shaders here.';
+  return { covered: all.filter((f) => shaders[f]).length, total: all.length, error };
 }

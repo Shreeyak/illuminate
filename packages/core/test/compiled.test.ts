@@ -196,6 +196,36 @@ describe('a build that failed', () => {
   });
 });
 
+describe('a call from one shader to another', () => {
+  const FILE = 'oven.swift';
+  const SHADER = 'let source = """\n#include <metal_stdlib>\nfloat heat(float x) { return x; }\nfloat heat(int x) { return 1; }\nkernel void bake(uint at [[thread_position_in_grid]]) { heat(int(at)); }\n"""\n';
+  const [BAKE, HEAT] = [`${FILE}#bake`, `${FILE}#heat(int)`];
+  const bakes = (dir: string) => {
+    const box = (id: string, symbol: string, line: number, text: string) => ({ id, area: 'a', name: id, symbol, evidence: [{ file: FILE, line, text }] });
+    const r = parseMap({
+      version: 1, question: 'q', areas: [{ id: 'a', label: 'Shop' }], absences: [], tour: [],
+      nodes: [box('bake', BAKE, 5, 'kernel void bake('), box('heat', HEAT, 4, 'float heat(int x)')],
+      edges: [{ id: 'e', from: 'bake', to: 'heat', kind: 'calls', label: 'heats', evidence: [{ file: FILE, line: 5, text: 'heat(int(at))' }] }],
+    });
+    if (!r.ok) throw new Error(r.problems.join('\n'));
+    return check(r.map, dir).edges.e!;
+  };
+
+  it('is for the Metal compiler to settle, not the app\'s own build', () => {
+    const dir = temp();
+    writeFileSync(join(dir, FILE), SHADER);
+    const named = { status: 'confirmed', proof: 'name', askCompiler: 'metal' };
+    expect(bakes(dir)).toMatchObject(named);
+    const nothing = { hash: hashText(SHADER), calls: [], maybe: [], not: [] };
+    saveCompiled(dir, { [FILE]: nothing });
+    expect(bakes(dir)).toMatchObject(named);
+    saveCompiled(dir, { [FILE]: nothing }, { [FILE]: { ...nothing, calls: [{ from: BAKE, to: HEAT }] } });
+    expect(bakes(dir)).toMatchObject({ status: 'confirmed', proof: 'compiler' });
+    saveCompiled(dir, {}, { [FILE]: { ...nothing, not: [{ from: BAKE, to: HEAT, goes: [`${FILE}#heat`] }] } });
+    expect(bakes(dir)).toMatchObject({ status: 'unconfirmed', reasons: [expect.stringContaining('the compiler says')] });
+  });
+});
+
 describe('what the compiler said, kept', () => {
   it('is outside the repo, and is for that repo only', () => {
     const dir = shop();

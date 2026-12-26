@@ -20,6 +20,8 @@ export type SymbolFact = {
    * Calls lead to that one, and a claim about the declaration is about it.
    */
   body?: string;
+  /** Metal, in a file of its own or in a string: code for the GPU, which the app's code can only start by name. */
+  metal?: true;
 };
 
 export type CallConfidence = 'syntactic' | 'typed' | 'dispatch';

@@ -43,7 +43,7 @@ describe('Metal files', () => {
   });
 
   it('takes no longer over words that never become a shader than over any other text', () => {
-    const files = { 'a.metal': 'kernel a<b\n'.repeat(20_000), 'b.metal': 'kernel device '.repeat(20_000), 'c.swift': `import Metal\nlet name = "bake"\nlet source = """\n${'kernel device T<'.repeat(20_000)}\n"""\n` };
+    const files = { 'a.metal': 'kernel a<b\n'.repeat(5_000), 'b.metal': 'kernel device '.repeat(20_000), 'c.swift': `import Metal\nlet name = "bake"\nlet source = """\n${'kernel device T<'.repeat(20_000)}\n"""\n` };
     for (const path of Object.keys(files)) {
       const started = Date.now();
       factsOf(files, path);

@@ -58,7 +58,7 @@ export type ClaimCheck = {
   proposal?: ProposalCheck;
   change?: ChangeCheck;
   /** A Swift, C, C++ or Objective-C call the facts can't settle, and the compiler could if the person lets illuminate build the code as it is now. */
-  askCompiler?: true;
+  askCompiler?: true | /** The Metal compiler: the call is from one shader's code to another's. */ 'metal';
   /** Matched by name, and what has the name is a string: the app's code says which Metal function to run that way. */
   shader?: true;
 };
@@ -479,10 +479,11 @@ function checkEdgeNow(e: MapEdge, byId: ReadonlyMap<string, MapNode>, repo: Repo
     // A call the facts can't follow is not a missing call: the cited line has to show it instead.
     const may = mayCall(facts, from.symbol, to.symbol);
     const [fromFile, toFile] = [fileOf(facts.bodyOf(from.symbol)), fileOf(reaches[1]!)];
-    // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler. Nor does any compiler know
-    // which shader a string names.
-    const ask = may !== 'shader' && (may || !isAddition(e)) &&[fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile);
-    const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: true as const }), ...(may === 'shader' && proof === 'name' && { shader: true as const }) });
+    // An addition that nothing hints at isn't built yet: there is nothing to ask the compiler. Nor is
+    // there between the app's code and a shader: no compiler knows which one a string names.
+    const [inMetal, toMetal] = [facts.bodyOf(from.symbol), reaches[1]!].map((id) => !!facts.get(fileOf(id))?.symbols.find((s) => s.id === id)?.metal);
+    const ask = inMetal === toMetal && (may || !isAddition(e)) && [fromFile, toFile].every((f) => isCompiled(f) && facts.get(f)) && facts.compiled.couldTell(fromFile, toFile, inMetal!);
+    const unsure = (proof: Proof): ClaimCheck => ({ ...result(evidence, reasons, proof), ...(ask && { askCompiler: inMetal ? 'metal' as const : true as const }), ...(may === 'shader' && proof === 'name' && { shader: true as const }) });
     if (may && namesCall(repo, facts, evidence, from.symbol, to.symbol, may === 'shader')) return unsure('name');
     reasons.push(may === 'shader' ? `the cited lines don't name the shader ${to.symbol}; cite the line in ${from.symbol} with its name in quotes` : may ? `the cited lines don't show the call from ${from.symbol} to ${to.symbol}; cite the line that makes it` : `found no call from ${from.symbol} to ${to.symbol}`);
     return unsure('fact');

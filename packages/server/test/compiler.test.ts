@@ -5,9 +5,10 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { check, parseMap, readCompiled } from '@illuminate/core';
+import { check, parseMap, readCompiled, saveCompiled } from '@illuminate/core';
 import { compileCommands } from '../src/compile-commands';
-import { buildStep, errorOf, keepResolved, buildsIn, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { SHADERS, buildStep, errorOf, keepResolved, buildsIn, realCompiler, type Compiler, type CompileResult } from '../src/compiler';
+import { includeDirs } from '../src/metal-shaders';
 import { startServer, type CompilerState, type IlluminateServer, type ServerEvent, type ServerOptions } from '../src/server';
 import { cleanup, copyBakery, copyCareApp, waitFor } from './helpers';
 
@@ -132,6 +133,18 @@ describe('building from the page', () => {
     expect((await (await start({ compiler }, root)).state())!.builds).toEqual([BUILD, cmake]);
   });
 
+  it('offers the Metal compiler on a map with shaders, in a file of their own or in a string', async () => {
+    const compiler = { ...heldCompiler().compiler, builds: async () => [BUILD, SHADERS] };
+    expect((await (await start({ compiler })).state())!.builds).toEqual([BUILD]);
+    for (const [file, source] of [['gpu/oven.metal', 'kernel void bake() {}\n'], ['Oven.swift', 'let source = "#include <metal_stdlib>"\n']] as const) {
+      const root = put(copyBakery('c'), { [file]: source });
+      const cite = [{ file, line: 1, text: source.trim() }];
+      const node = (id: string) => ({ id, area: 'a', name: id, evidence: cite });
+      put(root, { '.illuminate/maps/m.json': JSON.stringify({ meta, map: { version: 1, question: 'q', areas: [{ id: 'a', label: 'A' }], nodes: [node('x'), node('y')], edges: [{ id: 'e', from: 'x', to: 'y', kind: 'then', label: 'then', evidence: cite }], absences: [], tour: [] } }) });
+      expect((await (await start({ compiler }, root)).state())!.builds).toEqual([BUILD, SHADERS]);
+    }
+  });
+
   it('isn\'t offered on a map without Swift, C, C++ or Objective-C, or where nothing can be built', async () => {
     const none = await start({ compiler: { ...heldCompiler().compiler, builds: async () => [] } });
     expect(await none.state()).toBeNull();
@@ -219,8 +232,20 @@ describe('the package versions a build writes into the repo', () => {
   });
 });
 
+it('looks for a shader\'s includes where the repo has them, through what they include', () => {
+  const root = put(temp(), {
+    'gpu/oven.metal': '#include "shared/heat.h"\n#include "beside.h"\n#include <metal_stdlib>\n',
+    'gpu/beside.h': '',
+    'lib/shared/heat.h': '#include "units.h"\n',
+    'units/units.h': '',
+  });
+  expect(includeDirs(root, ['gpu/oven.metal'])).toEqual(['lib/', 'units/']);
+});
+
 // Asked the way illuminate asks: on a Mac without developer tools, running `swift` would open a window offering them.
 const canBuild = (await realCompiler.builds(put(temp(), { 'Package.swift': '' }))).length > 0;
+// The Metal compiler is a download of its own, so a Mac that can build the rest may not have it.
+const canRead = canBuild && (await realCompiler.builds(put(temp(), { 'a.metal': '' }))).some((b) => b.metal);
 describe.skipIf(!canBuild)('a real build', () => {
   const NAME = 'Sources/Shop/Shop.swift';
   const shop = (dir: string) => put(dir, {
@@ -295,6 +320,40 @@ describe.skipIf(!canBuild)('a real build', () => {
     expect(said['Sources/Shop/Shop.swift']!.calls).toEqual(expect.arrayContaining([{ from, to: 'Sources/Till/Till.m#Till.ring:for:' }, { from, to: 'Sources/Till/Till.m#till_count' }]));
     expect(said['Sources/Till/Till.m']!.maybe).toContainEqual({ from: 'Sources/Till/Till.m#Till.ring:for:', to: 'Sources/Shop/Shop.swift#Shop.tillDidRing' });
   }, 180_000);
+
+  it.skipIf(!canRead)('settles calls between shaders, in files and in strings, and leaves what the app\'s build said alone', async () => {
+    const heat = '#include <metal_stdlib>\nusing namespace metal;\nfloat heat(float x) { return x; }\nfloat heat(int x) { return 1; }\nkernel void bake(device float *o [[buffer(0)]], uint i [[thread_position_in_grid]]) { o[i] = heat(int(i)); }\n';
+    const root = put(temp(), {
+      'gpu/oven.metal': heat,
+      'gpu/burnt.metal': '#include <metal_stdlib>\nusing namespace metal;\nkernel void burn(device float *o [[buffer(0)]]) { o[0] = nothing(1); }\n',
+      'App.swift': `let first = """\n${heat}"""\nlet second = """\n${heat}"""\n`,
+    });
+    const before = readdirSync(root, { recursive: true }).sort();
+    const app = { 'App.swift': { hash: 'the app\'s own build', calls: [], maybe: [], not: [] } };
+    saveCompiled(root, app);
+    expect(await realCompiler.builds(root)).toEqual([SHADERS]);
+    const r = await realCompiler.compile(root, SHADERS);
+    expect(r).toMatchObject({ covered: 3, total: 3 });
+    expect(r.error).toContain('gpu/burnt.metal');
+    expect(r.error).not.toContain(root);
+    const { files, shaders } = readCompiled(root)!;
+    expect(files).toEqual(app);
+    expect(shaders!['gpu/oven.metal']).toMatchObject({ calls: [{ from: 'gpu/oven.metal#bake', to: 'gpu/oven.metal#heat(int)' }] });
+    expect(shaders!['gpu/oven.metal']!.partial).toBeUndefined();
+    expect(shaders!['gpu/burnt.metal']!.partial).toBe(true);
+    // Each string's call stays in that string, though both have functions of the same names.
+    const calls = shaders!['App.swift']!.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.from).toBe('App.swift#bake');
+    expect(calls[1]!.from).toBe('App.swift#bake~2');
+    expect(calls[0]!.to).not.toBe(calls[1]!.to);
+    expect(readdirSync(root, { recursive: true }).sort()).toEqual(before);
+
+    // A part of a shader, put together with the rest as the app runs, can't compile by itself, and isn't said to be broken.
+    put(root, { 'gpu/burnt.metal': '#include <metal_stdlib>\n', 'Part.swift': 'let part = """\nkernel void cool(device Tray *o [[buffer(0)]]) { chill(o); }\n"""\n' });
+    expect((await realCompiler.compile(root, SHADERS)).error).toBeNull();
+    expect(readCompiled(root)!.shaders!['Part.swift']!.partial).toBe(true);
+  }, 60_000);
 
   it('can be stopped', async () => {
     const stop = new AbortController();

@@ -17,8 +17,11 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
   const [asking, setAsking] = useState(open);
   const [picked, setPicked] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  if (!check?.askCompiler || !compiler?.builds.length) return null;
-  const { building, last, builds } = compiler;
+  // A call between shaders is for the Metal compiler, any other for the project's own build.
+  const inMetal = check?.askCompiler === 'metal';
+  const builds = compiler?.builds.filter((b) => !!b.metal === inMetal) ?? [];
+  if (!check?.askCompiler || !compiler || !builds.length) return null;
+  const { building, last } = compiler;
   const build = builds[picked] ?? builds[0]!;
   const failed = (e: Error) => setError(e.message);
   if (building) {
@@ -40,7 +43,9 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
       {asking ? (
         <div className="build-ask" role="group" aria-label="Build the project?">
           <p className="small">
-            The compiler knows exactly what each call reaches, but only by building the project. That runs the project's own build scripts and can take several minutes. What it builds goes in illuminate's cache folder, and your code isn't changed.
+            {inMetal
+              ? 'The Metal compiler knows exactly what each call between shaders reaches. It reads every shader in the project, also those written as text in the app\'s code, which usually takes seconds. Nothing of the project runs, and your code isn\'t changed.'
+              : 'The compiler knows exactly what each call reaches, but only by building the project. That runs the project\'s own build scripts and can take several minutes. What it builds goes in illuminate\'s cache folder, and your code isn\'t changed.'}
           </p>
           {builds.length > 1 && (
             <label className="small">What to build{' '}
@@ -51,7 +56,7 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
           )}
           <code className="build-command">{build.command}</code>
           <div className="btns">
-            <button className="btn primary" onClick={() => { setAsking(false); setError(null); void start(build).catch(failed); }}>Build it</button>
+            <button className="btn primary" onClick={() => { setAsking(false); setError(null); void start(build).catch(failed); }}>{inMetal ? 'Check them' : 'Build it'}</button>
             <button className="btn" onClick={() => setAsking(false)}>Not now</button>
           </div>
         </div>
