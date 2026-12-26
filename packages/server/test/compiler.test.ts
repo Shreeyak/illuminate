@@ -1,5 +1,6 @@
 // Asking the compiler: only the person's click starts a build, one at a time, and stopping illuminate stops it. Those use
-// a scripted compiler. The last tests build tiny projects for real, where there is a Swift toolchain.
+// a scripted compiler. The last tests read and build tiny projects for real: C and C++ where there is a clang, the rest
+// where there is a Swift toolchain.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';

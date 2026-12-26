@@ -48,8 +48,8 @@ export type CompileResult = {
 
 const NO_TOOLCHAIN = 'No Swift toolchain was found. Install Xcode (or swift.org\'s toolchain on Linux), then try again.';
 const NO_CLANG = process.platform === 'darwin'
-  ? 'No clang was found. Install Xcode or Apple\'s Command Line Tools (or LLVM from Homebrew), then try again.'
-  : 'No clang with libclang was found. Install both (on Ubuntu: "sudo apt install clang libclang1"), then try again.';
+  ? 'No clang was found. Install Xcode or Apple\'s Command Line Tools, then try again.'
+  : 'No clang with libclang was found. Install both (on Ubuntu: "sudo apt install clang libclang-dev"), then try again.';
 const SKIP =/^(?:\..*|node_modules|Pods|Carthage|DerivedData|build|checkouts)$/;
 const DEPTH = 3;
 const readText = (file: string) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };

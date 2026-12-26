@@ -167,8 +167,8 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   Swift to Objective-C has the same id on both sides; a small C program that the toolchain's own clang compiles reads it.
   Only Apple's and Swift's clang write that index, so on Linux C, C++ and Objective-C need no Swift: a second small C
   program (`libclang-reader.ts`) parses each file with `libclang` and prints the same facts, with any clang that has its
-  `libclang` beside it (`clang-tools.ts`; on Ubuntu the packages `clang` and `libclang1`, the one thing to install). A Mac
-  without developer tools falls back to Homebrew's LLVM. Both programs are source in the package as text, so there is no
+  `libclang` beside it (`clang-tools.ts`; on Ubuntu the packages `clang` and `libclang-dev`, the one thing to install). A
+  Mac whose developer tools hold no Swift falls back to Homebrew's LLVM. Both programs are source in the package as text, so there is no
   native dependency. On leveldb the two give the same calls and rule out the same ones, except that `libclang` also reads
   the headers of the repo that its build names as system ones. What it says is saved per file with the
   hash of what was compiled in `~/.cache/illuminate/builds/<hash of the repo's path>/`, outside the repo so results can't
