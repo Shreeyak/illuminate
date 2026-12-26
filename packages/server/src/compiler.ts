@@ -15,7 +15,7 @@ import { compilerDir, isSecretPath, readCompiled, saveCompiled, withEarlier } fr
 import { compiledCalls, hashText, initTreeSitter, isCompiled, isMetal, listRepoFiles, parseCompilerIndex, scanRepoFacts, type CompiledCalls } from '@illuminate/facts';
 import { compileCommands, type CompileCommand } from './compile-commands';
 import { INDEX_READER } from './compiler-index-reader';
-import { callsInStrings, hasShaders, includesIn, shaderErrors, shadersIn } from './metal-shaders';
+import { callsInStrings, hasShaders, includesIn, joined, shaderErrors, shadersIn } from './metal-shaders';
 
 const exec = promisify(execFile);
 
@@ -418,7 +418,13 @@ async function compileShaders(root: string, o: { signal?: AbortSignal; onProgres
 
     o.onProgress?.('Reading what the compiler found');
     const facts = Object.fromEntries(Object.entries(scanRepoFacts(root).fileFacts).filter(([f, own]) => before.get(f) === own.hash));
-    const found: CompiledCalls = compiledCalls({ ...inFiles.index, files: inFiles.index.files.filter((f) => facts[f.path]) }, facts, (f) => readText(path.join(root, f)));
+    // Each with what it includes and no more: to the compiler, functions of one name in two shaders are the same one.
+    const found: CompiledCalls = {};
+    for (const { files: own } of ofFiles.values()) {
+      const seen = Object.fromEntries([...own].flatMap((f) => (facts[f] ? [[f, facts[f]]] : [])));
+      const said = compiledCalls({ ...inFiles.index, files: inFiles.index.files.filter((f) => seen[f.path]) }, seen, (f) => readText(path.join(root, f)));
+      for (const [f, file] of Object.entries(said)) found[f] = found[f] ? joined(found[f], file) : file;
+    }
     if (inFiles.done.code) for (const [f, file] of Object.entries(found)) if (!inFiles.clean.has(f)) file.partial = true;
     // Where another header could be the one meant, what the compiler found may not be what the project's build does.
     for (const f of new Set([...ofFiles.values()].flatMap((i) => (i.sure ? [] : [...i.files])))) if (found[f]) Object.assign(found[f], { calls: [], maybe: [] });
@@ -426,8 +432,7 @@ async function compileShaders(root: string, o: { signal?: AbortSignal; onProgres
     for (const [f, file] of Object.entries(callsInStrings(strings.map((shader, i) => {
       return { shader, index: inStrings.index.files.find((f) => f.path === copyOf(i)) ?? null, clean: inStrings.clean.has(copyOf(i)), sure: !shader.filled && ofStrings[i]!.sure };
     }), facts))) {
-      const own = found[f]; // a header can have both
-      found[f] = own ? { ...file, calls: [...own.calls, ...file.calls], maybe: [...own.maybe, ...file.maybe], ...((own.partial || file.partial) && { partial: true }) } : file;
+      found[f] = found[f] ? joined(found[f], file) : file; // a header can have both
     }
     const saved = readCompiled(root);
     const shaders = withEarlier(found, saved?.shaders ?? {}, (f) => facts[f]?.hash);

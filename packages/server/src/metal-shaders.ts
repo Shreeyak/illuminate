@@ -37,7 +37,7 @@ export type Includes = { dirs: string[]; files: ReadonlySet<string>; sure: boole
 export function includesIn(root: string): (from: string, string?: string) => Includes {
   const real = fs.realpathSync(root);
   const byName = new Map<string, string[]>();
-  for (const f of listRepoFiles(root)) if (/\.(?:h|hpp|metal)$/i.test(f)) byName.set(path.posix.basename(f), [...byName.get(path.posix.basename(f)) ?? [], f]);
+  for (const f of listRepoFiles(root)) byName.set(path.posix.basename(f), [...byName.get(path.posix.basename(f)) ?? [], f]);
   const near = (a: string, b: string) => { const [x, y] = [a.split('/'), b.split('/')]; let n = 0; while (n < x.length - 1 && x[n] === y[n]) n++; return n; };
   const leavesRepo = (file: string) => {
     let to: string;
@@ -59,7 +59,7 @@ export function includesIn(root: string): (from: string, string?: string) => Inc
         const beside = path.posix.normalize(path.posix.join(at, name!));
         const same = byName.get(path.posix.basename(name!)) ?? [];
         // A string is read from a folder with nothing else in it.
-        if (quote === '"' && string === undefined && same.includes(beside)) { files.add(beside); continue; }
+        if (quote === '"' && string === undefined && (same.includes(beside) || fs.existsSync(path.join(root, beside)))) { files.add(beside); continue; }
         const [to, other] = same.filter((f) => f === name || f.endsWith(`/${name}`)).sort((a, b) => near(b, from) - near(a, from) || a.length - b.length);
         if (!to) { found.push({ name: name!, to: '' }); continue; }
         if (other && near(other, from) === near(to, from)) sure = false;
@@ -76,6 +76,14 @@ export function includesIn(root: string): (from: string, string?: string) => Inc
     }
     return { dirs: [...dirs], files, sure, outside };
   };
+}
+
+/** What was said about one file read twice, with two shaders that include it: a call in either is one it makes. */
+export function joined(a: CompiledFile, b: CompiledFile): CompiledFile {
+  const key = (c: { from: string; to: string }) => `${c.from}\u0000${c.to}`;
+  const calls = new Map([...a.calls, ...b.calls].map((c) => [key(c), c]));
+  const maybe = new Map([...a.maybe, ...b.maybe].flatMap((c) => (calls.has(key(c)) ? [] : [[key(c), c]])));
+  return { hash: a.hash, calls: [...calls.values()], maybe: [...maybe.values()], not: [], ...((a.partial || b.partial) && { partial: true }) };
 }
 
 /** What the compiler said about each shader in a string, put together by the file it is in. `sure`: it read what the app will run. */

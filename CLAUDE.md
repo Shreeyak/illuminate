@@ -187,7 +187,8 @@ npm run dev -w @illuminate/viewer   # Vite on :5317, proxies /api and /ws to a s
   says nothing of the shaders in the same file, and settles only calls from one shader to another
   (`askCompiler: 'metal'`): no compiler knows which shader a name in quotes means. `illume compile` runs it after the
   app's build, unless `--project` or `--scheme` picks one. It reads shaders without what the project's build sets, so it
-  confirms calls and never rules one out (`not` is empty), and nothing is saved of a shader whose `#include` could mean
+  confirms calls and never rules one out (`not` is empty). Each shader is worked out with only the files it includes
+  (`includesIn`), since to the compiler functions of one name in two shaders are the same one, and nothing is saved of a shader whose `#include` could mean
   another file or that Swift fills in as it runs (`\(size)`). A shader that includes a file outside the repo or a secret
   one isn't given to it; where a macro says which file, that can't be told beforehand, so nothing is saved of it and no
   error in a file that isn't the repo's is shown. Errors in a string with no `#include <metal_…>` aren't reported: it is usually a part that the app

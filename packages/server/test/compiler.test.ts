@@ -281,10 +281,11 @@ it('gives the Metal compiler no shader that leads out of the repo or to a secret
   const out = put(temp(), { 'plain.h': 'token\n' });
   const root = put(temp(), {
     '.env': 'KEY=1\n', 'gpu/away.metal': `#include "../../${basename(out)}/plain.h"\n`, 'gpu/key.metal': '#include "../.env"\n', 'gpu/link.metal': '#include "link.h"\n', 'gpu/fine.metal': '#include <metal_stdlib>\n',
+    'gpu/through.metal': '#include "parts.inc"\n', 'gpu/parts.inc': '#include "../.env"\n',
   });
   symlinkSync(join(out, 'plain.h'), join(root, 'gpu/link.h'));
   const includes = includesIn(root);
-  expect(['away', 'key', 'link', 'fine'].map((f) => includes(`gpu/${f}.metal`).outside)).toEqual([true, true, true, false]);
+  expect(['away', 'key', 'link', 'through', 'fine'].map((f) => includes(`gpu/${f}.metal`).outside)).toEqual([true, true, true, true, false]);
 });
 
 // Asked the way illuminate asks: on a Mac without developer tools, running `swift` would open a window offering them.
@@ -413,14 +414,16 @@ describe.skipIf(!canBuild)('a real build', () => {
       // Without what the project defines, only one of the two is seen.
       'half.metal': `${top}#ifdef HALF\ntypedef half real;\n#else\ntypedef float real;\n#endif\nfloat warm(half x) { return x; }\nfloat warm(float x) { return x; }\nkernel void bake(device float *o [[buffer(0)]]) { o[0] = warm(real(1)); }\n`,
       // Metal of its own, and more in a string.
-      'Ink.h': `${top}#ifdef __METAL_VERSION__\ninline float air(float x) { return x; }\ninline float air(int x) { return 1; }\ninline float dry() { return air(1); }\n#else\nstatic const char *ink = R"(\n${top}${two}${bake('1')})";\n#endif\n`,
+      'Ink.h': `${top}#ifdef __METAL_VERSION__\n${two}inline float dry() { return heat(1); }\n#else\nstatic const char *ink = R"(\n${top}${two}${bake('1')})";\n#endif\n`,
       'ink.metal': '#include "Ink.h"\nkernel void wet(device float *o [[buffer(0)]]) { o[0] = dry(); }\n',
     });
     const [one, other] = await Promise.all([realCompiler.compile(root, SHADERS), realCompiler.compile(root, SHADERS)]);
     expect(one).toEqual(other);
     expect(one.error).toBeNull();
     const { shaders } = readCompiled(root)!;
-    expect(shaders!['b/oven.metal']!.calls).toEqual([{ from: 'b/oven.metal#bake', to: 'b/inc/Shared.h#heat' }]);
+    // `heat` is in four files here, and each shader's is the one it includes.
+    expect(shaders!['a/oven.metal']).toMatchObject({ calls: [{ from: 'a/oven.metal#bake', to: 'a/inc/Shared.h#heat' }], maybe: [] });
+    expect(shaders!['b/oven.metal']).toMatchObject({ calls: [{ from: 'b/oven.metal#bake', to: 'b/inc/Shared.h#heat' }], maybe: [] });
     expect(shaders!['Filled.swift']).toMatchObject({ calls: [], maybe: [] });
     expect(Object.values(shaders!).flatMap((f) => f.not)).toEqual([]);
     expect(shaders!['Ink.h']!.calls.map((c) => c.from).sort()).toEqual(['Ink.h#bake', 'Ink.h#dry']);
@@ -433,7 +436,9 @@ describe.skipIf(!canBuild)('a real build', () => {
       'Oven.m': '// metal\nNSString *k = @"#include <metal_stdlib>\\n"\n"using namespace metal;\\n\\n"\n"kernel void bake(device float *o [[buffer(0)]]) {\\n"\n"\\to[0] = nothing(1);\\n}\\n";\n',
       'away.metal': `#define AWAY "../${basename(out)}/plain.h"\n#include AWAY\n`, 'out.metal': `#include "../${basename(out)}/plain.h"\n`,
     });
-    const { error } = await realCompiler.compile(root, SHADERS);
+    const told: string[] = [];
+    const { error } = await realCompiler.compile(root, SHADERS, { onProgress: (text) => told.push(text) });
+    expect(told.join('\n')).not.toContain('token');
     expect(error).toContain('Oven.m:5: error: use of undeclared identifier \'nothing\'');
     expect(error).toContain('Not read, since they include a secret file or one outside the project: out.metal');
     expect(error).not.toContain('token');
