@@ -20,6 +20,8 @@ export type SymbolFact = {
    * Calls lead to that one, and a claim about the declaration is about it.
    */
   body?: string;
+  /** Metal, in a file of its own or in a string: code for the GPU, which the app's code can only start by name. */
+  metal?: true;
 };
 
 export type CallConfidence = 'syntactic' | 'typed' | 'dispatch';
@@ -54,10 +56,17 @@ export type FileFacts = {
   calls: CallFact[];
   /**
    * What a call could reach when the code doesn't say which: each has the call's name and takes its arguments. Never a
-   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift, C, C++
-   * and Objective-C only.
+   * link: only the checker reads these, so it doesn't call an arrow wrong for a call it couldn't follow. Swift, C, C++,
+   * Objective-C and Metal only. `shader`: not a call, but code with a string that is a Metal function's name, which is
+   * how an app says what the GPU runs.
    */
-  maybe?: { from: string; to: string }[];
+  maybe?: { from: string; to: string; shader?: true }[];
+  /**
+   * Where this file's code runs a Metal function and the numbers it sets (`buffer 1`, `texture 0`) aren't the ones the
+   * function has: `extra` are set and not in it, `unset` are in it and never set. `line`: where its pipeline is chosen,
+   * and `in` the function that is in. Only where the code leaves no doubt; none here doesn't mean they agree.
+   */
+  slots?: { shader: string; line: number; in: string; extra: string[]; unset: string[] }[];
   routes: RouteFact[];
   entries: EntryFact[];
 };

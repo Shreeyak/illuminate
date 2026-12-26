@@ -9,7 +9,18 @@ import * as path from 'node:path';
 import { hashText, type CompiledCalls, type FileFacts } from '@illuminate/facts';
 
 const VERSION = 1;
-export type SavedCompile = { version: typeof VERSION; root: string; /** When it was saved (ISO). */ builtAt: string; files: CompiledCalls };
+export type SavedCompile = {
+  version: typeof VERSION;
+  root: string;
+  /** When it was saved (ISO). */
+  builtAt: string;
+  files: CompiledCalls;
+  /**
+   * What the Metal compiler said, kept apart: a file can hold shaders in a string, which the app's own build says nothing
+   * about. It rules nothing out (`not` is empty): it reads shaders without what the project's build defines for them.
+   */
+  shaders?: CompiledCalls;
+};
 
 /** Where builds for this repo go, and what was read from them. */
 export const compilerDir = (root: string) =>
@@ -38,12 +49,13 @@ export function readCompiled(root: string): SavedCompile | null {
   return saved;
 }
 
-export function saveCompiled(root: string, files: CompiledCalls): void {
+export function saveCompiled(root: string, files: CompiledCalls, shaders?: CompiledCalls): void {
   const file = fileFor(root);
-  const saved: SavedCompile = { version: VERSION, root: fs.realpathSync(root), builtAt: new Date().toISOString(), files };
+  const saved: SavedCompile = { version: VERSION, root: fs.realpathSync(root), builtAt: new Date().toISOString(), files, ...(shaders && { shaders }) };
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(saved));
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${crypto.randomUUID()}.tmp`; // another illuminate can be saving too
+  fs.writeFileSync(tmp, JSON.stringify(saved));
+  fs.renameSync(tmp, file);
 }
 
 const fileOf = (id: string) => (id.includes('#') ? id.slice(0, id.indexOf('#')) : id);
@@ -64,33 +76,41 @@ export function withEarlier(found: CompiledCalls, earlier: CompiledCalls, hashNo
   return out;
 }
 
-/** One version of the code, with what the compiler said about the files that are still as it compiled them. */
+/** One version of the code, with what the compilers said about the files that are still as they compiled them. */
 export function compiledFor(root: string, text: (file: string) => string | null) {
   let saved: SavedCompile | null | undefined;
-  const same = new Map<string, boolean>();
   const load = () => (saved === undefined ? (saved = readCompiled(root)) : saved);
-  const fresh = (file: string): boolean => {
-    const entry = load()?.files[file];
-    if (!entry) return false;
-    if (!same.has(file)) same.set(file, hashText(text(file) ?? '') === entry.hash);
-    return same.get(file)!;
+  const now = new Map<string, string>();
+  const hashOf = (file: string) => now.get(file) ?? now.set(file, hashText(text(file) ?? '')).get(file)!;
+  const app = saidBy(() => load()?.files, hashOf);
+  const metal = saidBy(() => load()?.shaders, hashOf);
+  return {
+    /** Where a link the code alone suggested really goes, when a compiler says it is wrong. */
+    ruledOut: (from: string, to: string) => app.ruledOut(from, to) ?? metal.ruledOut(from, to),
+    /** Whether a build could say more about a call between these two files. `inMetal`: from one shader to another. */
+    couldTell: (from: string, to: string, inMetal: boolean) => (inMetal ? metal : app).couldTell(from, to),
+    /** The facts of a file with the compilers' calls added (confidence `typed`), and the ones they say are wrong left out. */
+    merge: (own: FileFacts) => metal.merge(app.merge(own)),
   };
-  /** Where a link the code alone suggested really goes, when the compiler says it is wrong. */
+}
+export type Compiled = ReturnType<typeof compiledFor>;
+
+/** What one compiler said. */
+function saidBy(files: () => CompiledCalls | undefined, hashOf: (file: string) => string) {
+  const fresh = (file: string): boolean => { const entry = files()?.[file]; return !!entry && entry.hash === hashOf(file); };
   const ruledOut = (from: string, to: string): string[] | null => {
     const file = fileOf(from);
-    if (!fresh(file) || !fresh(fileOf(to)) || load()!.files[file]!.partial) return null;
-    const goes = load()!.files[file]!.not.find((n) => n.from === from && n.to === to)?.goes;
+    if (!fresh(file) || !fresh(fileOf(to)) || files()![file]!.partial) return null;
+    const goes = files()![file]!.not.find((n) => n.from === from && n.to === to)?.goes;
     return goes?.every((id) => fresh(fileOf(id))) ? goes : null;
   };
   return {
-    fresh,
     ruledOut,
-    /** Whether a build could say more about a call between these two files: none that finished compiled both as they are now. */
-    couldTell: (from: string, to: string) => ![from, to].every((f) => fresh(f) && !load()!.files[f]!.partial),
-    /** The facts of a file with the compiler's calls added (confidence `typed`), and the ones it says are wrong left out. */
+    /** None that finished compiled both files as they are now. */
+    couldTell: (from: string, to: string) => ![from, to].every((f) => fresh(f) && !files()![f]!.partial),
     merge(own: FileFacts): FileFacts {
       if (!fresh(own.path)) return own;
-      const said = load()!.files[own.path]!;
+      const said = files()![own.path]!;
       const still = (list: { from: string; to: string }[]) => list.filter((c) => fresh(fileOf(c.to)));
       const right = (c: { from: string; to: string }) => !ruledOut(c.from, c.to);
       const calls = own.calls.filter(right);
@@ -103,4 +123,3 @@ export function compiledFor(root: string, text: (file: string) => string | null)
     },
   };
 }
-export type Compiled = ReturnType<typeof compiledFor>;

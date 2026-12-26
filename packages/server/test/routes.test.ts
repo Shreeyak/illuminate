@@ -5,6 +5,13 @@ import { describe, expect, it } from 'vitest';
 import { answerPrompt, makerPrompt } from '../src/prompts';
 import type { CodeMap, CheckReport } from '@illuminate/core';
 
+it('tells Claude where the numbers the app sets for a shader aren\'t the shader\'s', () => {
+  const map = { version: 1, question: 'q', areas: [], nodes: [], edges: [], absences: [], tour: [] } as unknown as CodeMap;
+  const slots = [{ file: 'Oven.mm', line: 5, in: 'Oven.bake', extra: ['buffer 2'], unset: ['buffer 1', 'texture 0'] }];
+  const p = answerPrompt(map, { nodes: {}, edges: { 'oven-bake': { status: 'confirmed', slots } }, absences: {} } as unknown as CheckReport, [], 'Why is it black?', '', []);
+  expect(p).toContain('likely a bug: oven-bake (run in Oven.bake, Oven.mm:5, never set: buffer 1, texture 0, set but not in the shader: buffer 2).');
+});
+
 describe('more than one way in', () => {
   it('tells the maker to draw each way something can happen', () => {
     const p = makerPrompt('Where does creating an account happen?', '');

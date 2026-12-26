@@ -282,7 +282,7 @@ export function reducer(s: State, a: Action): State {
     case 'event': {
       const e = a.event;
       if (e.type === 'agent') return { ...s, agent: e.agent };
-      if (e.type === 'compiler') return s.compiler ? { ...s, compiler: { ...s.compiler, building: e.building, last: e.last } } : s;
+      if (e.type === 'compiler') return s.compiler ? { ...s, compiler: { ...s.compiler, building: e.building, last: e.last, lastShaders: e.lastShaders } } : s;
       if (e.mapId !== s.mapId) return s;
       if (e.type === 'job') {
         if (e.status === 'started') return { ...s, job: { kind: e.job, question: e.question, progress: [], startedAt: e.at ?? Date.now() }, error: null, phase: e.job === 'make' ? 'making' : s.phase };

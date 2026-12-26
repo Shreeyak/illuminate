@@ -510,7 +510,14 @@ export function Selected({ mapId, map, report, ids, area, onClose, extra }: { ma
           Searched {gapCheck.searched ?? '?'} {gapCheck.searched === 1 ? 'file' : 'files'}{gap.search.paths ? <> in <code>{gap.search.paths.join(', ')}</code></> : ' (the whole repo)'} for <code>{gap.search.pattern}</code>: {gapCheck.found} {gapCheck.found === 1 ? 'match' : 'matches'}.
         </p>
       )}
-      {c && 'proof' in c && c.proof === 'name' && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.{!c.askCompiler && change?.kind !== 'removed' && ' The last build couldn\'t settle it either: usually the call goes through a protocol or a method that can be overridden, so which one runs is only decided while the app runs. It can also be a function that is handed over here and called elsewhere, or be in a C++ template or in code that build left out.'}</p>}
+      {c && 'proof' in c && c.proof === 'name' && c.shader && <p className="muted small">Matched by name: the code here has this shader's name in quotes, which is how an app says what the GPU should run. The name is only looked up while the app runs, so nothing in the code ties the two together for certain.</p>}
+      {c && 'slots' in c && c.slots?.map((s) => (
+        <div key={`${s.file}:${s.line}`} className="warn small">
+          The app hands a shader its buffers and textures by number, and the numbers differ where <code>{s.in}</code> runs this one (line {s.line} of <code>{s.file}</code>):{' '}
+          {[s.unset.length && `the shader has ${s.unset.join(', ')}, which is never set there`, s.extra.length && `${s.extra.join(', ')} is set there, and the shader doesn't have it`].filter(Boolean).join('; ')}.
+        </div>
+      ))}
+      {c && 'proof' in c && c.proof === 'name' && !c.shader && <p className="muted small">Matched by name: the code here calls something with this name, but illuminate can't tell for certain that it's this one.{!c.askCompiler && change?.kind !== 'removed' && ' The last build couldn\'t settle it either: usually the call goes through a protocol or a method that can be overridden, so which one runs is only decided while the app runs. It can also be a function that is handed over here and called elsewhere, or be in a C++ template or in code that build left out.'}</p>}
       {c && 'proof' in c && c.proof === 'compiler' && <p className="muted small">Confirmed by the compiler, from the last build of this code.</p>}
       {c && c.status === 'unconfirmed' && <div className="warn small">Couldn't confirm against the code: {c.reasons.join('; ')}</div>}
       {/* An arrow's extra (asking the compiler) answers the doubt just above it. */}

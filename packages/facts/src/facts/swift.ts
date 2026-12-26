@@ -4,6 +4,7 @@
 // swift-link.ts.
 import type { SymbolKind } from '../contracts/facts';
 import { hashText, squash } from './hash';
+import { holdsMetal, usesMetal, type ShaderText } from './metal';
 
 type Tree = import('@vscode/tree-sitter-wasm').Tree;
 type Parser = import('@vscode/tree-sitter-wasm').Parser;
@@ -105,6 +106,9 @@ export type SwiftFile = {
   members: Member[];
   sites: Site[];
   strings: { text: string; from: SwiftSymbol | null }[];
+  /** Metal written in a string, and strings that could be the name of a shader. */
+  shaders: ShaderText[];
+  names: { text: string; from: SwiftSymbol | null }[];
   /** `@main`, or a `main.swift` (the caller knows the file's name). */
   main: SwiftSymbol | null;
   topLevelCode: boolean;
@@ -173,12 +177,13 @@ const ITEM_OF = new Set(['first', 'last', 'randomElement', 'popLast', 'removeFir
 const COLLECTIONS = new Set(['Array', 'Set', 'ContiguousArray', 'ArraySlice', 'AsyncStream', 'AsyncThrowingStream']);
 
 class Reader {
-  readonly out: SwiftFile = { parsed: true, imports: [], symbols: [], types: [], members: [], sites: [], strings: [], main: null, topLevelCode: false };
+  readonly out: SwiftFile = { parsed: true, imports: [], symbols: [], types: [], members: [], sites: [], strings: [], shaders: [], names: [], main: null, topLevelCode: false };
+  private readonly usesMetal: boolean;
 
   /** Values whose type is written out beside them, which is what a bare `.init(…)` there makes one of. */
   private readonly expected = new Map<N, TypeRef>();
 
-  constructor(private readonly src: string) {}
+  constructor(private readonly src: string) { this.usesMetal = usesMetal(src); }
 
   private text(n: N) { return this.src.slice(n.s, n.e); }
   private name(n: N) { return this.text(n).replace(/^`|`$/g, ''); }
@@ -538,7 +543,20 @@ class Reader {
         if (this.src[n.s - 1] !== '.' && !/^[$A-Z]/.test(name) && !this.isLocal(scope, name)) this.site(n, { k: 'id', name }, from, scope, true);
         return;
       }
+      case 'additive_expression': {
+        // A shader put together a line at a time: `"kernel void bake() {\n" + "}\n"`.
+        const flat = (x: N): N[] => (x.t === 'additive_expression' ? x.c.flatMap(flat) : [x]);
+        const pieces = this.usesMetal ? flat(n) : [];
+        if (!pieces.length || !pieces.every((x) => /_string_literal$/.test(x.t)) || !holdsMetal(this.text(n))) return this.children(n, from, scope);
+        this.out.shaders.push({ start: n.s, end: n.e, pieces: pieces.map((x) => ({ start: x.s, end: x.e })) });
+        return;
+      }
       case 'line_string_literal': case 'multi_line_string_literal': case 'raw_string_literal':
+        if (this.usesMetal) {
+          const name = /^"([A-Za-z_]\w*)"$/.exec(this.text(n))?.[1];
+          if (name) this.out.names.push({ text: name, from });
+          else if (holdsMetal(this.text(n))) this.out.shaders.push({ start: n.s, end: n.e, pieces: [{ start: n.s, end: n.e }] });
+        }
         if (/\b(?:INSERT|UPDATE|DELETE|MERGE|SELECT|WITH|REPLACE)\b/.test(this.text(n))) this.out.strings.push({ text: this.text(n).replace(/^#*"+|"+#*$/g, ''), from });
         return this.children(n, from, scope);
       case 'macro_invocation':
@@ -665,7 +683,7 @@ export function readSwift(source: string, parser: Parser, hash = hashText(source
   if (hit) return hit;
   const tree = parser.parse(readable(source));
   let file: SwiftFile;
-  if (!tree) file = { parsed: false, imports: [], symbols: [], types: [], members: [], sites: [], strings: [], main: null, topLevelCode: false };
+  if (!tree) file = { parsed: false, imports: [], symbols: [], types: [], members: [], sites: [], strings: [], shaders: [], names: [], main: null, topLevelCode: false };
   else {
     try {
       file = new Reader(source).read(copyTree(tree));

@@ -6,7 +6,7 @@ import { kindSection, type MapKind } from './kinds';
 const EVIDENCE_RULES = [
   '## Evidence rules (a program checks every claim; anything it can\'t confirm is shown as unconfirmed)',
   '- Every box and arrow that is in the code cites at least one line: `file` (repo-relative), `line` (1-based), and `text` copied exactly from that line. A distinctive fragment of 10–80 characters works best.',
-  '- A box that is a function or method gets `symbol`: "<file>#<name>", named the way the checker names it: methods as Class.method, object members as obj.member ("src/db.ts#db.update"), a function inside another function as outer.inner, and a function in the object a factory returns as factory.member. In C++ leave the namespace out ("src/oven.cc#Oven.Bake", not bakery::Oven::Bake), in Objective-C use the whole selector ("Till.m#Till.ring:times:"), and in both name the file with the function\'s code, not the header that declares it. When a list of functions by file is given, copy the name from it. If you aren\'t sure of the name, leave `symbol` out: the box is still checked by its cited line.',
+  '- A box that is a function or method gets `symbol`: "<file>#<name>", named the way the checker names it: methods as Class.method, object members as obj.member ("src/db.ts#db.update"), a function inside another function as outer.inner, and a function in the object a factory returns as factory.member. In C++ leave the namespace out ("src/oven.cc#Oven.Bake", not bakery::Oven::Bake), in Objective-C use the whole selector ("Till.m#Till.ring:times:"), and in both name the file with the function\'s code, not the header that declares it. A Metal shader is named the same way in the file it is written in, also when that is a string in the app\'s code ("src/kernels.h#bake"); the arrow to it from the function that names it in quotes is `calls`, citing that line. When a list of functions by file is given, copy the name from it. If you aren\'t sure of the name, leave `symbol` out: the box is still checked by its cited line.',
   '- Arrow `kind`: `calls` when a function in the from box literally calls the function in the to box; `request` when an HTTP call in the from box hits a route handled by the to box; `imports`; `then` for anything else that hands on (an event, a result passed along through shared state), never for order alone. The checker verifies calls, request and imports against the code, so use them only when literally true.',
   '- Never cite or read secret files (.env, keys).',
 ];
@@ -311,11 +311,13 @@ function questionContext(map: CodeMap, report: CheckReport, selection: readonly 
   const all = [...Object.entries(report.nodes), ...Object.entries(report.edges), ...Object.entries(report.absences)];
   const unconfirmed = all.filter(([, c]) => c.status === 'unconfirmed').map(([id]) => id);
   const proposals = [...Object.entries(report.nodes), ...Object.entries(report.edges)].flatMap(([id, c]) => (c.proposal ? [`${id} (${c.proposal.kind}: ${c.proposal.state === 'done' ? 'now done in the code' : 'not done yet'})`] : []));
+  const slots = Object.entries(report.edges).flatMap(([id, c]) => (c.slots ?? []).map((s) => `${id} (run in ${s.in}, ${s.file}:${s.line}${s.unset.length ? `, never set: ${s.unset.join(', ')}` : ''}${s.extra.length ? `, set but not in the shader: ${s.extra.join(', ')}` : ''})`));
   return [
     '## The map (JSON)',
     JSON.stringify(map),
     unconfirmed.length ? `\nThe checker could not confirm: ${unconfirmed.join(', ')}. Don\'t rely on those without checking.` : '\nThe checker confirmed every claim in the map about the code as it is.',
     ...(proposals.length ? [`These are proposals, not code as it is; the checker says where each stands: ${proposals.join(', ')}.`] : []),
+    ...(slots.length ? [`On these arrows, the numbers the app sets for a Metal function's buffers and textures aren't the ones the function has, which is likely a bug: ${slots.join('; ')}.`] : []),
     ...changesContext(report),
     '',
     selection.length ? `## They selected\n${selection.map((s) => `- ${s.id}: ${s.label}`).join('\n')}` : '## They selected nothing (the question is about the whole map)',

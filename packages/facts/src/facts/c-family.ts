@@ -7,6 +7,7 @@
 // two sides that can't both be read, the first is.
 import type { SymbolKind } from '../contracts/facts';
 import { hashText, squash } from './hash';
+import { holdsMetal, isMetal, isMetalHeader, plainEntries, plainSpaces, RUNS, usesMetal, type ShaderText } from './metal';
 import { looksObjc, readObjc, type ObjcClass, type ObjcFile, type ObjcMethod } from './objc';
 
 type Tree = import('@vscode/tree-sitter-wasm').Tree;
@@ -87,6 +88,8 @@ export type CFunction = {
   /** Has no code of its own anywhere: `= 0`, or a protocol's. */
   pure: boolean;
   onClass: boolean;
+  /** Metal's `kernel`, `vertex` and `fragment` functions: the app runs one by its name. */
+  shader: boolean;
 };
 export type CClass = {
   key: string;
@@ -118,6 +121,9 @@ export type CFile = {
   using: string[][];
   sites: CSite[];
   strings: { text: string; from: CSymbol | null }[];
+  /** Metal written in a string, and strings that could be the name of a shader. */
+  shaders: ShaderText[];
+  names: { text: string; from: CSymbol | null }[];
   main: CSymbol | null;
 };
 
@@ -241,9 +247,11 @@ class Reader {
   readonly out: CFile;
   private readonly namespaces = new Set<string>();
   private outer: N | null = null; // `template <…>` around a declaration
+  private readonly usesMetal: boolean;
 
   constructor(private readonly src: string, private readonly objc: ObjcFile | null) {
-    this.out = { parsed: true, objc: !!objc, includes: [], modules: objc?.modules ?? [], symbols: [], functions: [], classes: [], aliases: [], using: [], sites: [], strings: [], main: null };
+    this.out = { parsed: true, objc: !!objc, includes: [], modules: objc?.modules ?? [], symbols: [], functions: [], classes: [], aliases: [], using: [], sites: [], strings: [], shaders: [], names: [], main: null };
+    this.usesMetal = usesMetal(src);
   }
 
   private text(n: N) { return this.src.slice(n.s, n.e); }
@@ -560,6 +568,7 @@ class Reader {
       returns: this.type(field(kid(fn, 'trailing_return_type') ?? fn, 'type') ?? kid(fn, 'trailing_return_type')?.c[0]) ?? this.type(this.typeNode(n)),
       scope: inner, hasBody: !!body || /=\s*default\b/.test(tail) || !!kid(n, 'default_method_clause'), internal,
       virtual: /\bvirtual\b/.test(words) || /\b(?:override|final)\b/.test(tail), pure: !body && /=\s*0\s*$/.test(this.src.slice(name.e, n.e).replace(/;?\s*$/, '')), onClass: !!at.cls && isStatic,
+      shader: !!body && !method && RUNS.test(words),
     };
     symbol.fn = made;
     this.out.functions.push(made);
@@ -620,7 +629,7 @@ class Reader {
     for (const p of m.params) if (p.name) this.bind(inner, p.name, m.start, typeText(p.type));
     const made: CFunction = {
       name: m.selector, key: `${owner}::${m.selector}`, owner, symbol, min: m.params.length, max: m.params.length, signature: m.onClass ? '+' : '-',
-      returns: typeText(m.returns), scope: inner, hasBody: m.bodyAt !== null, internal: false, virtual: c.what === 'protocol', pure: c.what === 'protocol', onClass: m.onClass,
+      returns: typeText(m.returns), scope: inner, hasBody: m.bodyAt !== null, internal: false, virtual: c.what === 'protocol', pure: c.what === 'protocol', onClass: m.onClass, shader: false,
     };
     symbol.fn = made;
     this.out.functions.push(made);
@@ -737,6 +746,11 @@ class Reader {
       }
       case 'string_literal': case 'raw_string_literal': case 'concatenated_string': {
         const text = this.text(n).replace(/"\s*@?"/g, '').replace(/^@?(?:u8|[LuUR])*"/, '');
+        if (this.usesMetal) {
+          const name = /^([A-Za-z_]\w*)"$/.exec(text)?.[1];
+          if (name) this.out.names.push({ text: name, from });
+          else if (holdsMetal(text)) this.out.shaders.push({ start: n.s, end: n.e, pieces: (n.t === 'concatenated_string' ? n.c : [n]).map((c) => ({ start: c.s, end: c.e })) });
+        }
         if (/\b(?:INSERT|UPDATE|DELETE|MERGE|REPLACE|SELECT|WITH)\b/.test(text)) this.out.strings.push({ text, from });
         return;
       }
@@ -836,12 +850,16 @@ class Reader {
 /** Read files by content hash, oldest dropped first. A check reads what a file includes, and most of it hasn't changed. */
 const seen = new Map<string, CFile>();
 const KEEP = 6000;
-const NOTHING: CFile = { parsed: false, objc: false, includes: [], modules: [], symbols: [], functions: [], classes: [], aliases: [], using: [], sites: [], strings: [], main: null };
+const NOTHING: CFile = { parsed: false, objc: false, includes: [], modules: [], symbols: [], functions: [], classes: [], aliases: [], using: [], sites: [], strings: [], shaders: [], names: [], main: null };
+
+/** Whether a file is Metal through and through, by its name or, for a header, by what is in it. */
+export const isShaderFile = (path: string, source: string) => isMetal(path) || (isHeader(path) && isMetalHeader(source));
 
 export function readC(path: string, source: string, parser: Parser, hash = hashText(source)): CFile {
+  const isShader = isShaderFile(path, source);
   const isObjc = /\.mm?$/i.test(path) || (isHeader(path) && looksObjc(source));
-  const isCpp = /\.mm$/i.test(path) || !/\.[cmh]$/i.test(path) || (/\.h$/i.test(path) && CPP_MARKS.test(source));
-  const id = `${hash}:${isObjc}:${isCpp}`;
+  const isCpp = isShader || /\.mm$/i.test(path) || !/\.[cmh]$/i.test(path) || (/\.h$/i.test(path) && CPP_MARKS.test(source));
+  const id = `${hash}:${isObjc}:${isCpp}:${isShader}`;
   const hit = seen.get(id);
   if (hit) return hit;
   let file = NOTHING;
@@ -860,7 +878,7 @@ export function readC(path: string, source: string, parser: Parser, hash = hashT
   };
   if (source.length <= MAX_SIZE) {
     try {
-      const text = plainDeclarations(source);
+      const text = plainDeclarations(isShader ? plainEntries(plainSpaces(source)) : source);
       let best = attempt(text);
       if (best?.unread) {
         const again = attempt(readable(text));

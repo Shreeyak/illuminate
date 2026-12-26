@@ -33,7 +33,7 @@ const BY_EXTENSION: Record<string, string> = {
   ts: 'typescript', mts: 'typescript', cts: 'typescript', tsx: 'tsx', js: 'javascript', mjs: 'javascript', cjs: 'javascript',
   jsx: 'jsx', py: 'python', go: 'go', rs: 'rust', sol: 'solidity', java: 'java', kt: 'kotlin', kts: 'kotlin',
   swift: 'swift', rb: 'ruby', php: 'php', cs: 'csharp', c: 'c', h: 'cpp', m: 'objectivec', mm: 'objectivec',
-  cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', hxx: 'cpp', inl: 'cpp', ipp: 'cpp', tpp: 'cpp',
+  cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', hxx: 'cpp', inl: 'cpp', ipp: 'cpp', tpp: 'cpp', metal: 'cpp',
   sql: 'sql', json: 'json', yml: 'yaml', yaml: 'yaml', sh: 'bash', bash: 'bash', zsh: 'bash', toml: 'toml',
   css: 'css', scss: 'scss', html: 'markup', htm: 'markup', xml: 'markup', svg: 'markup', graphql: 'graphql', gql: 'graphql',
 };
