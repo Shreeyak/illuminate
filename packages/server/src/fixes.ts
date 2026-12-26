@@ -148,6 +148,12 @@ export function undoFix(root: string, applied: AppliedFix): { ok: true } | Probl
     if (o.content === null) fs.rmSync(abs, { force: true });
     else fs.writeFileSync(abs, o.content);
   }
+  // Only what applyFix put there: the id comes from a saved map, so a whole folder isn't deleted by it.
+  const backup = path.join(root, '.illuminate', 'fixes', applied.proposal.id);
+  try {
+    fs.rmSync(path.join(backup, 'originals.json'), { force: true });
+    fs.rmdirSync(backup);
+  } catch { /* the files are back, which is what was asked for */ }
   return { ok: true };
 }
 

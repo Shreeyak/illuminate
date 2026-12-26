@@ -1,8 +1,9 @@
 // The one place illuminate talks to a model: a read-only Claude Agent SDK session that returns structured output.
 // Read, Grep and Glob only; secret files are refused and left out of searches. Tests swap in a fake `Agent`.
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { HookCallback, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { isSecretPath } from '@illuminate/core';
+import { SECRET_GLOBS, isSecretPath } from '@illuminate/core';
 
 export type Progress = { kind: 'read' | 'search' | 'list' | 'status'; text: string };
 
@@ -26,8 +27,8 @@ export type Agent = (req: AgentRequest) => Promise<AgentResponse>;
 
 export const DEFAULT_MODEL = process.env.ILLUMINATE_MODEL ?? 'claude-opus-5-5';
 const READ_ONLY = ['Read', 'Grep', 'Glob'];
-/** ripgrep glob that leaves secret files out of a search the model didn't scope itself. */
-const NOT_SECRETS = '!**/{.env,.env.*,*.pem,*.key,*.p12,id_rsa*,id_ed25519*,.npmrc,.netrc}';
+/** ripgrep glob that leaves secret files out of a search. Of the globs that match a file, the last one given counts. */
+const NOT_SECRETS = `!**/{${SECRET_GLOBS.map((g) => g.slice('**/'.length)).join(',')}}`;
 
 /** A plain-English progress line for a tool call, with paths relative to the repo. */
 export function progressOf(name: string, input: Record<string, unknown>, cwd: string): Progress | null {
@@ -38,21 +39,26 @@ export function progressOf(name: string, input: Record<string, unknown>, cwd: st
   return null;
 }
 
-/** Refuse secret files, and keep repo-wide searches away from them. */
+/** Refuse secret files, and keep every search away from them. */
 export function secretGuard(cwd: string): HookCallback {
+  /** The file a path leads to, through links and with the capitals it has on disk, from the repo; null when there is none. */
+  const real = (p: string) => { try { return path.relative(fs.realpathSync.native(cwd), fs.realpathSync.native(p)); } catch { return null; } };
   return async (input) => {
     const i = input as PreToolUseHookInput;
     const ti = (i.tool_input ?? {}) as Record<string, unknown>;
     const target = typeof ti.file_path === 'string' ? ti.file_path : typeof ti.path === 'string' ? ti.path : null;
-    const rel = target ? path.relative(cwd, path.resolve(cwd, target)) : null;
-    if (rel && (rel.startsWith('..') || path.isAbsolute(rel))) {
+    const full = target ? path.resolve(cwd, target) : cwd;
+    const names = [path.relative(cwd, full), real(full) ?? ''];
+    if (names.some((rel) => rel.startsWith('..') || path.isAbsolute(rel))) {
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only files inside this repo can be read.' } };
     }
-    if (rel && isSecretPath(rel)) {
+    if (names.some((rel) => rel && isSecretPath(rel))) {
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Secret files are never read.' } };
     }
-    if (i.tool_name === 'Grep' && ti.glob === undefined && ti.type === undefined) {
-      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...ti, glob: NOT_SECRETS } } };
+    // Added to the files the model asked to search, not only when it named none. Grep takes several globs, with spaces between.
+    if (i.tool_name === 'Grep') {
+      const glob = typeof ti.glob === 'string' && ti.glob.trim() ? `${ti.glob} ${NOT_SECRETS}` : NOT_SECRETS;
+      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...ti, glob } } };
     }
     return {};
   };

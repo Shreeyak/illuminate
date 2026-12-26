@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { check } from '../src/check';
 import { parseMap, type CodeMap } from '../src/format';
+import { isSecretPath } from '../src/repo';
 
 const APP = fileURLToPath(new URL('./fixtures/care-app', import.meta.url));
 const MAP_JSON = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/care-app.map.json', import.meta.url)), 'utf8'));
@@ -145,6 +146,19 @@ describe('safety', () => {
   it('leaves secrets out of searches', () => {
     const map = variant((m) => { m.absences.push({ id: 'key', claim: 'No API keys in the repo', search: { pattern: 'EMAIL_API_KEY' }, matches: 0 }); });
     expect(check(map, APP).absences.key).toMatchObject({ status: 'confirmed', found: 0 });
+  });
+
+  it('knows a secret file by its ending too', () => {
+    const app = copyApp();
+    writeFileSync(join(app, 'prod.env'), 'EMAIL_API_KEY=made-up\n');
+    const map = variant((m) => {
+      m.nodes.find((n: any) => n.id === 'u3').evidence[0] = { file: 'prod.env', line: 1, text: 'EMAIL_API_KEY' };
+      m.absences.push({ id: 'key', claim: 'No API keys in the repo', search: { pattern: 'EMAIL_API_KEY' }, matches: 0 });
+    });
+    const report = check(map, app);
+    expect(report.nodes.u3!.reasons).toEqual(['prod.env:1: secret files are never read']);
+    expect(report.absences.key).toMatchObject({ status: 'confirmed', found: 0 });
+    expect(['src/env.ts', 'src/env/index.ts', 'environment'].filter(isSecretPath)).toEqual([]);
   });
 });
 

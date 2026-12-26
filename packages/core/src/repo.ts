@@ -6,7 +6,7 @@ import { matchesAny } from '@illuminate/facts';
 import { isSafeRelativePath } from './format';
 
 /** Never read, never searched, never sent anywhere. */
-export const SECRET_GLOBS = ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/*.p12', '**/id_rsa*', '**/id_ed25519*', '**/.npmrc', '**/.netrc'];
+export const SECRET_GLOBS = ['**/.env', '**/.env.*', '**/*.env','**/*.pem', '**/*.key', '**/*.p12', '**/id_rsa*', '**/id_ed25519*', '**/.npmrc', '**/.netrc'];
 
 export const MAX_FILE_BYTES = 2_000_000;
 

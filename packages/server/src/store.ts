@@ -21,7 +21,7 @@ export type MapMeta = {
    */
   parent?: { mapId: string; question: string; box?: { id: string; name: string }; area?: { id: string; name: string }; near?: { id: string; name: string }[]; title?: string } | null;
 };
-/** Where a proposed fix stands. Undo isn't saved: it needs the files as they were, which only the running server has. */
+/** Where a proposed fix stands. Whether it can be undone isn't saved: only the server that applied it can. */
 export type SavedFix = { status: 'proposed' | 'applied' | 'rejected'; edgeId?: string | null; closed?: string[] };
 export type StoredMap = { meta: MapMeta; map: CodeMap; answers?: Answer[]; fixes?: Record<string, SavedFix> };
 

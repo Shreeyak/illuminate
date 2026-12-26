@@ -1,5 +1,5 @@
 // Making, answering and fixing, with a scripted Claude against a copy of the care app.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseMap } from '@illuminate/core';
@@ -295,8 +295,11 @@ describe('fixes', () => {
     expect(c.edgeId).toBe('fx1');
     expect(c.closed).toEqual(['miss']);
     expect(c.map.edges.find((e) => e.id === 'fx1')).toMatchObject({ from: 's4', to: 'u1', evidence: [{ file: 'src/automations/listeners.ts', line: 4 }] });
+    const backup = join(root, '.illuminate/fixes', p.proposal.id);
+    expect(JSON.parse(readFileSync(join(backup, 'originals.json'), 'utf8')).originals).toEqual(a.applied.originals);
     expect(undoFix(root, a.applied)).toEqual({ ok: true });
     expect(existsSync(join(root, 'src/automations/listeners.ts'))).toBe(false);
+    expect(existsSync(backup)).toBe(false);
   });
 
   it('edits by exact replacement, and refuses if the file changed after the proposal', () => {
@@ -350,13 +353,28 @@ describe('the agent wrapper', () => {
     expect(progressOf('Bash', {}, '/repo')).toBeNull();
   });
 
-  it('refuses secrets and paths outside the repo, and keeps unscoped searches away from secrets', async () => {
-    const guard = secretGuard('/repo');
-    const run = (tool_name: string, tool_input: Record<string, unknown>) => guard({ hook_event_name: 'PreToolUse', tool_name, tool_input } as never, undefined, { signal: new AbortController().signal });
+  const guarded = (root: string) => (tool_name: string, tool_input: Record<string, unknown>) => secretGuard(root)({ hook_event_name: 'PreToolUse', tool_name, tool_input } as never, undefined, { signal: new AbortController().signal });
+
+  it('refuses secrets and paths outside the repo, and keeps every search away from secrets', async () => {
+    const run = guarded('/repo');
     expect(await run('Read', { file_path: '/repo/.env' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Read', { file_path: '/etc/passwd' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
     expect(await run('Grep', { pattern: 'KEY' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'allow', updatedInput: { pattern: 'KEY', glob: expect.stringContaining('.env') } } });
-    expect(await run('Grep', { pattern: 'x', glob: '*.ts' })).toEqual({});
+    // Also a search of the files the model chose: what leaves secrets out comes last, so it wins over `.env*`.
+    expect(await run('Grep', { pattern: 'KEY', glob: '.env*' })).toMatchObject({ hookSpecificOutput: { updatedInput: { glob: expect.stringMatching(/^\.env\* !\*\*\/\{\.env,.*\.netrc\}$/) } } });
+    expect(await run('Grep', { pattern: 'KEY', type: 'sh' })).toMatchObject({ hookSpecificOutput: { updatedInput: { type: 'sh', glob: expect.stringMatching(/^!\S+$/) } } });
     expect(await run('Read', { file_path: '/repo/src/a.ts' })).toEqual({});
+    expect(await run('Glob', { pattern: '**/*.ts' })).toEqual({});
+  });
+
+  it('refuses a link to a secret file or out of the repo', async () => {
+    const root = copyCareApp();
+    symlinkSync(join(root, '.env'), join(root, 'notes.txt'));
+    symlinkSync(copyCareApp(), join(root, 'other'));
+    const run = guarded(root);
+    for (const [tool, input] of [['Read', { file_path: join(root, 'notes.txt') }], ['Grep', { pattern: 'KEY', path: 'notes.txt' }], ['Read', { file_path: join(root, 'other/src/db.ts') }]] as const) {
+      expect(await run(tool, input)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+    }
+    expect(await run('Read', { file_path: join(root, 'src/db.ts') })).toEqual({});
   });
 });
