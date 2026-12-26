@@ -21,7 +21,8 @@ export function CompilerCard({ check, compiler, start = api.compile, stop = api.
   const inMetal = check?.askCompiler === 'metal';
   const builds = compiler?.builds.filter((b) => !!b.metal === inMetal) ?? [];
   if (!check?.askCompiler || !compiler || !builds.length) return null;
-  const { building, last } = compiler;
+  const { building } = compiler;
+  const last = inMetal ? compiler.lastShaders : compiler.last;
   const build = builds[picked] ?? builds[0]!;
   const failed = (e: Error) => setError(e.message);
   if (building) {

@@ -59,10 +59,10 @@ describe('Metal files', () => {
 });
 
 describe('the numbers the app and a shader give buffers and textures', () => {
-  const METAL = 'kernel void bake(device float *trays [[buffer(0)]], constant float &heat [[buffer(1)]], texture2d<float> flour [[texture(0)]], uint at [[thread_position_in_grid]]) {}\nkernel void cool(device float *trays [[buffer(0)]]) {}\nkernel void spare(device float *trays [[buffer(0)]], device float *extra [[buffer(1), function_constant(big)]]) {}\nkernel void loose(device float *trays) {}\nvertex float4 corner(constant float2 *at [[buffer(0)]]) { return 0; }\nfragment float4 glaze(texture2d<float> photo [[texture(1)]]) { return 0; }\n';
+  const METAL = 'kernel void bake(device float *trays [[buffer(0)]], constant float &heat [[buffer(1)]], texture2d<float> flour [[texture(0)]], uint at [[thread_position_in_grid]]) {}\nkernel void cool(device float *trays [[buffer(0)]]) {}\nkernel void spare(device float *trays [[buffer(0)]], device float *extra [[buffer(1), function_constant(big)]]) {}\nkernel void loose(device float *trays) {}\nkernel void either(device float *trays [[buffer(0)]],\n#if BIG\n  device float *big [[buffer(1)]],\n#endif\n  uint at [[thread_position_in_grid]]) {}\nkernel void maybe(device float *trays [[buffer(0)]], device float *extra [[function_constant(big)]]) {}\nvertex float4 corner(constant float2 *at [[buffer(0)]]) { return 0; }\nfragment float4 glaze(Corner in [[stage_in]], texture2d<float> photo [[texture(1)]]) { return 0; }\n';
   /** What an Objective-C++ class says that makes `p` and then runs `body`. */
   const objc = (body: string, make = 'p = pipeline(library, "bake");') =>
-    factsOf({ 'Oven.mm': `struct Oven {\n  void make() { ${make} }\n  void run(id<MTLCommandBuffer> c) {\n${body}\n  }\n  void dispatch(id<MTLComputeCommandEncoder> e) { [e dispatchThreads:n threadsPerThreadgroup:n]; }\n  void more(id<MTLComputeCommandEncoder> e) { [e setBuffer:b offset:0 atIndex:1]; }\n  id<MTLComputePipelineState> p, q;\n};\n`, 'oven.metal': METAL }).facts.slots?.map((s) => ({ ...s, shader: s.shader.split('#')[1] })) ?? [];
+    factsOf({ 'Oven.mm': `struct Oven {\n  void make() { ${make} }\n  void run(id<MTLCommandBuffer> c) {\n${body}\n  }\n  void dispatch(id<MTLComputeCommandEncoder> e) { [e dispatchThreads:n threadsPerThreadgroup:n]; }\n  void dispatchAll(id<MTLComputeCommandEncoder> e) { more(e); [e dispatchThreads:n threadsPerThreadgroup:n]; }\n  void more(id<MTLComputeCommandEncoder> e) { [e setBuffer:b offset:0 atIndex:1]; }\n  id<MTLComputePipelineState> p, q;\n};\n`, 'oven.metal': METAL }).facts.slots?.map((s) => ({ ...s, shader: s.shader.split('#')[1] })) ?? [];
   const begin = 'id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];\n[e setComputePipelineState:p];\n';
   const set = (...slots: string[]) => slots.map((s) => { const [kind, n] = s.split(' '); return `[e set${kind}:x ${kind === 'Buffer' ? 'offset:0 ' : ''}atIndex:${n}];`; }).join('\n');
   const run = '\n[e dispatchThreads:n threadsPerThreadgroup:n];\n[e endEncoding];';
@@ -76,6 +76,13 @@ describe('the numbers the app and a shader give buffers and textures', () => {
   it('counts what an earlier pipeline of the same encoder was given as still set', () => {
     const two = begin + set('Buffer 0', 'Buffer 1', 'Texture 0') + '\n[e dispatchThreads:n threadsPerThreadgroup:n];\n[e setComputePipelineState:q];' + run;
     expect(objc(two, 'p = pipeline(library, "bake"); q = pipeline(library, "cool");')).toEqual([]);
+  });
+
+  it('counts what is set early for a later pipeline as that one\'s, whatever is known of it', () => {
+    const early = begin + set('Buffer 0', 'Buffer 1') + '\n[e dispatchThreads:n threadsPerThreadgroup:n];\n[e setComputePipelineState:q];\n' + set('Texture 0') + run;
+    expect(objc(early, 'p = pipeline(library, "cool"); q = pipeline(library, "bake");')).toEqual([]);
+    expect(objc(early, 'p = pipeline(library, "cool"); q = pipeline(library, "toast");')).toEqual([]);
+    expect(objc(early, 'p = pipeline(library, "cool"); q = pipeline(library, "cool");')).toMatchObject([{ extra: ['buffer 1'] }, { extra: ['texture 0'] }]);
   });
 
   it('says nothing where the code leaves a doubt', () => {
@@ -92,6 +99,17 @@ describe('the numbers the app and a shader give buffers and textures', () => {
       'a shader that numbers by itself': [begin + set('Buffer 3') + run, 'p = pipeline(library, "loose");'],
       'no shader of that name': [begin + less + run, 'p = pipeline(library, "toast");'],
     };
+    Object.assign(doubts, {
+      'a method of the app\'s own sets more': [begin + less + '\n[e bindCommon];' + run],
+      'one that is written like Metal\'s': [begin + less + '\n[e setValue:x atIndex:1];' + run],
+      'a function hands it on': [begin + less + '\ndispatchAll(e);\n[e endEncoding];'],
+      'an encoder that any function here can reach': [begin.replace('id<MTLComputeCommandEncoder> e', 'e') + less + '\nbindCommon();' + run],
+      'an encoder from the app\'s own code': [begin.replace('[c computeCommandEncoder]', '[self sharedComputeCommandEncoder:c]') + less + run],
+      'it depends on how it is built': [begin + less + '\n#if BIG\n' + set('Buffer 1', 'Texture 0') + '\n#endif' + run],
+      'a pipeline filled in by a function': [begin + less + run, 'p = pipeline(library, "bake"); remake(&p);'],
+      'a shader whose own list depends on how it is built': [begin + set('Buffer 0') + run, 'p = pipeline(library, "either");'],
+      'a shader with an optional buffer that has no number': [begin + set('Buffer 0', 'Buffer 1') + run, 'p = pipeline(library, "maybe");'],
+    });
     for (const [why, [body, make]] of Object.entries(doubts)) expect(objc(body!, make), why).toEqual([]);
     // Not needed in every version of the shader.
     expect(objc(begin + less + run, 'p = pipeline(library, "spare");')).toEqual([]);

@@ -74,7 +74,7 @@ describe('building from the page', () => {
   it('is offered on a map of Swift code, and builds only what was offered, once it is asked for', async () => {
     const held = heldCompiler();
     const { call, state, server } = await start({ compiler: held.compiler });
-    expect(await state()).toEqual({ building: null, last: null, builds: [BUILD] });
+    expect(await state()).toEqual({ building: null, last: null, lastShaders: null, builds: [BUILD] });
     expect((await call('POST', '/api/compiler', { path: '../elsewhere' })).status).toBe(400);
     expect((await call('POST', '/api/compiler', { path: '', scheme: 'Other' })).status).toBe(400);
     expect((await fetch(`${server.url}/api/compiler`, { method: 'POST', body: '{"path":""}' })).status).toBe(401);
@@ -143,6 +143,22 @@ describe('building from the page', () => {
       put(root, { '.illuminate/maps/m.json': JSON.stringify({ meta, map: { version: 1, question: 'q', areas: [{ id: 'a', label: 'A' }], nodes: [node('x'), node('y')], edges: [{ id: 'e', from: 'x', to: 'y', kind: 'then', label: 'then', evidence: cite }], absences: [], tour: [] } }) });
       expect((await (await start({ compiler }, root)).state())!.builds).toEqual([BUILD, SHADERS]);
     }
+  });
+
+  it('keeps how the Metal compiler ended apart from how the app\'s build did, after a restart too', async () => {
+    const held = heldCompiler();
+    const root = put(copyBakery(), { 'Oven.swift': 'let source = "#include <metal_stdlib>"\n' });
+    const first = await start({ compiler: { ...held.compiler, builds: async () => [BUILD, SHADERS] } }, root);
+    await first.state();
+    expect((await first.call('POST', '/api/compiler', { path: SHADERS.path })).status).toBe(202);
+    held.finish({ covered: 1, total: 1, error: 'error: no such shader' });
+    await waitFor(async () => (await first.state())!.lastShaders);
+    expect(await first.state()).toMatchObject({ building: null, last: null, lastShaders: { error: 'error: no such shader' } });
+    const said = { 'Oven.swift': { hash: '1', calls: [], maybe: [], not: [] } };
+    saveCompiled(root, {}, said);
+    expect(await (await start({ compiler: held.compiler }, root)).state()).toMatchObject({ last: null, lastShaders: { at: expect.any(Number) } });
+    saveCompiled(root, said);
+    expect(await (await start({ compiler: held.compiler }, root)).state()).toMatchObject({ last: { at: expect.any(Number) }, lastShaders: null });
   });
 
   it('isn\'t offered on a map without Swift, C, C++ or Objective-C, or where nothing can be built', async () => {

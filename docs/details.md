@@ -159,8 +159,9 @@ What happens behind every map:
    Swift and Objective-C or C is one of these. You can then have the compiler settle it: illuminate shows what it would
    build, builds only if you say so, and checks the map again with what the compiler found, for as long as those files
    stay as they were compiled. Metal shaders are read too, in `.metal` files and in strings; the app says which one the GPU
-   runs by its name in quotes, so that arrow is matched by name as well, and its bubble says so when the buffer or
-   texture numbers the app sets aren't the ones the shader has. The Metal compiler can settle the calls between shaders,
+   runs by its name in quotes, so that arrow is matched by name as well. Where the code shows for certain which shader runs
+   and which buffer and texture numbers the app sets for it, the two are compared, and the bubble warns when they differ;
+   elsewhere it says nothing about them. The Metal compiler can settle the calls between shaders,
    which runs none of the project's code. The check proves each part is real code; it
    doesn't prove the map covers everything, and each gap shows the search behind it so you can judge that yourself.
 3. **Explore.** The viewer draws areas, steps, labeled arrows and red dashed gaps, with a walkthrough Claude wrote. Select

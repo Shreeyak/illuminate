@@ -57,13 +57,16 @@ export type Insides = InsideSet & {
    */
   grown?: { id: string; question: string; title?: string; near?: string[] }[];
 };
+type LastBuild = { /** Epoch ms. */ at: number } & Partial<CompileResult>;
 /**
  * The compiler, for calls the code alone can't settle: the build running now, and how the last one ended (after a
  * restart, only when it was). One build at a time, for the whole repo.
  */
 export type CompilerNow = {
   building: { label: string; text: string; /** Epoch ms. */ startedAt: number } | null;
-  last: ({ /** Epoch ms. */ at: number } & Partial<CompileResult>) | null;
+  last: LastBuild | null;
+  /** The same for the Metal compiler, which says nothing of the app's own calls, nor the app's build of the shaders'. */
+  lastShaders: LastBuild | null;
 };
 /** What a map's page needs to offer a build: `builds` are what it may ask for. */
 export type CompilerState = CompilerNow & { builds: Build[] };
@@ -188,7 +191,7 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const compiler = o.compiler ?? realCompiler;
   /** The build running now: only ever one the person started, and Stop on the page or closing illuminate ends it. */
   let build: { now: NonNullable<CompilerNow['building']>; stop: AbortController; done: Promise<void> } | null = null;
-  let lastBuild: CompilerNow['last'] = null;
+  const ended: Pick<CompilerNow, 'last' | 'lastShaders'> = { last: null, lastShaders: null };
 
   // ---------------------------------------------------------------- stopping
   let closing: Promise<void> | null = null;
@@ -259,8 +262,9 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
   const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
   const compilerNow = (): CompilerNow => {
-    const saved = lastBuild ? null : readCompiled(root);
-    return { building: build?.now ?? null, last: lastBuild ?? (saved && { at: Date.parse(saved.builtAt) }) };
+    const saved = ended.last && ended.lastShaders ? null : readCompiled(root);
+    const from = (said: object | undefined) => (saved && Object.keys(said ?? {}).length ? { at: Date.parse(saved.builtAt) } : null);
+    return { building: build?.now ?? null, last: ended.last ?? from(saved?.files), lastShaders: ended.lastShaders ?? from(saved?.shaders) };
   };
   /** What can be built here: looked up as the server starts, and again whenever a map is opened. */
   let builds: Build[] = [];
@@ -280,6 +284,7 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
     const stop = new AbortController();
     const now = { label: what.label, text: 'Starting the build', startedAt: Date.now() };
     const tell = () => broadcast({ type: 'compiler', ...compilerNow() });
+    const kind = what.metal ? 'lastShaders' : 'last';
     const done = (async () => {
       try {
         const r = await compiler.compile(root, what, {
@@ -290,10 +295,10 @@ export async function startServer(o: ServerOptions): Promise<IlluminateServer> {
             tell();
           },
         });
-        lastBuild = { at: Date.now(), ...r };
+        ended[kind] = { at: Date.now(), ...r };
       } catch (err) {
         // One the person stopped didn't fail: things are as they were.
-        if (!stop.signal.aborted) lastBuild = { at: Date.now(), error: errorText(err) };
+        if (!stop.signal.aborted) ended[kind] = { at: Date.now(), error: errorText(err) };
       }
       build = null;
       tell();

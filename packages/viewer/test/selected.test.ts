@@ -53,7 +53,7 @@ describe('an arrow\'s bubble', () => {
 
 describe('asking the compiler', () => {
   const builds = [{ path: '', label: 'The Swift package', command: 'swift build --build-tests' }, { path: 'Shop.xcodeproj', scheme: 'Shop', label: 'Shop (Shop.xcodeproj)', command: 'xcodebuild build -project Shop.xcodeproj -scheme Shop' }];
-  const idle: CompilerState = { building: null, last: null, builds };
+  const idle: CompilerState = { building: null, last: null, lastShaders: null, builds };
   const card = (compiler: CompilerState | null, { ask = true, asking = false } = {}) =>
     renderToStaticMarkup(createElement(CompilerCard, { check: { status: 'confirmed', proof: 'name', evidence: [], reasons: [], ...(ask && { askCompiler: true as const }) }, compiler, asking }));
 
@@ -81,6 +81,16 @@ describe('asking the compiler', () => {
     expect(offer('metal')).not.toContain('swift build');
     expect(offer(true)).toContain('swift build');
     expect(offer(true)).not.toContain('The Metal shaders');
+  });
+
+  it('tells how the last build went only to the calls that build was for', () => {
+    const shaders = { path: '*.metal', label: 'The Metal shaders', command: 'metal -fsyntax-only', metal: true as const };
+    const offer = (ask: true | 'metal', now: Partial<CompilerState>) => renderToStaticMarkup(createElement(CompilerCard, { check: { status: 'confirmed', proof: 'name', evidence: [], reasons: [], askCompiler: ask }, compiler: { ...idle, builds: [...builds, shaders], ...now } }));
+    const [app, metal] = [{ last: { at: 1, error: 'error: no such module' } }, { lastShaders: { at: 1, error: 'error: no such shader' } }];
+    expect(offer(true, app)).toContain('no such module');
+    expect(offer('metal', app)).not.toContain('last');
+    expect(offer('metal', metal)).toContain('no such shader');
+    expect(offer(true, metal)).not.toContain('last');
   });
 
   it('says how the build is going, and why the last one stopped', () => {

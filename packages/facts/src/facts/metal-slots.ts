@@ -22,9 +22,11 @@ export function slotsOf(declaration: string, name: string): Slots | null {
   const has = new Set<string>();
   const optional = new Set<string>();
   let stageIn = false;
-  for (const parameter of splitTop(text.slice(open + 1, close))) {
-    const attribute = /\u0001([^\u0002]*)\u0002/.exec(parameter)?.[1];
-    if (attribute === undefined) {
+  const list = text.slice(open + 1, close);
+  if (/^[ \t]*#/m.test(list)) return null; // which of them it has depends on how it is built
+  for (const parameter of splitTop(list)) {
+    const attribute = [...parameter.matchAll(/\u0001([^\u0002]*)\u0002/g)].map((m) => m[1]).join(', ');
+    if (!attribute.replace(/\bfunction_constant\s*\([^)]*\)|[\s,]/g, '')) {
       // One without a number gets the next free one, which then moves with every change to the list.
       if (parameter.trim() && parameter.trim() !== 'void') return null;
       continue;
@@ -68,8 +70,11 @@ function splitTop(text: string): string[] {
 }
 
 const BINDS = /\bset(Vertex|Fragment|Tile|Object|Mesh)?(BufferOffset|Buffers?|Bytes|Textures?|SamplerStates?|ThreadgroupMemoryLength|AccelerationStructure|VisibleFunctionTables?|IntersectionFunctionTables?)\b/;
+/** What else Metal's encoders can be told, which sets nothing a shader has a number for. Any other method is the app's own. */
+const HARMLESS = /^(?:set(?:Compute|Render)PipelineState|endEncoding|(?:set)?[lL]abel|pushDebugGroup|popDebugGroup|insertDebugSignpost|dispatchThread(?:s|groups)|dispatchThreadgroupsWithIndirectBuffer|dispatchThreadsPerTile|draw(?:Indexed)?(?:Primitives|Patches)|drawMeshThread(?:s|groups)|use(?:Resource|Heap)s?|memoryBarrier\w*|(?:update|waitFor)Fence|set(?:Viewports?|ScissorRects?|CullMode|FrontFacing(?:Winding)?|DepthStencilState|DepthBias|DepthClipMode|Stencil\w*ReferenceValues?|(?:Color|Depth|Stencil)StoreAction\w*|BlendColor\w*|TriangleFillMode|VisibilityResultMode|StageInRegion\w*|ImageblockWidth|TessellationFactor\w*|VertexAmplificationCount)|sampleCounters\w*|device|dispatchType|retain|release|autorelease)$/;
 const KIND: Record<string, string> = { Buffer: 'buffer', Bytes: 'buffer', Texture: 'texture', SamplerState: 'sampler', ThreadgroupMemoryLength: 'threadgroup' };
-const NOTHING = /^(?:nil|nullptr|NULL|0|)$/;
+const MAKES_ENCODER = /\b(?:make(?:Compute|Render)|compute|render)CommandEncoder(?:With\w+)?\b/;
+const NOTHING =/^(?:nil|nullptr|NULL|0|)$/;
 
 /**
  * Where a file's code and the shaders it runs disagree. `functions`: the file's own, for how far an encoder can reach.
@@ -120,7 +125,8 @@ export function slotMismatches(source: string, swift: boolean, functions: readon
     }
     const out = new Map<Stage, string>();
     for (const one of all) for (const [s, id] of one) { if (out.has(s) && out.get(s) !== id) doubt = true; out.set(s, id); }
-    if (out.size && all.some((one) => !one.size)) doubt = true;
+    // `remake(&pipeline)` can put anything in it.
+    if (out.size && (all.some((one) => !one.size) || new RegExp(`&\\s*(?:\\w+(?:\\.|->))*${name}\\b`).test(code))) doubt = true;
     const result = doubt ? null : out;
     known.set(key, result);
     return result;
@@ -130,7 +136,8 @@ export function slotMismatches(source: string, swift: boolean, functions: readon
   const out: SlotMismatch[] = [];
   for (const on of new Set(calls.filter((c) => c.sets).map((c) => c.on))) {
     const own = calls.filter((c) => c.on === on);
-    const starts = (made.get(on) ?? []).filter((a) => !a.member && /[cC]ommandEncoder/.test(a.value)).map((a) => a.at);
+    // Made here, by Metal, and kept in a variable of the function: what is kept in a property any other function can reach.
+    const starts = (made.get(on) ?? []).filter((a) => a.declared && MAKES_ENCODER.test(a.value)).map((a) => a.at);
     for (const fn of outer) {
       const inside = own.filter((c) => fn.start <= c.at && c.at < fn.end);
       // A number worked out as the app runs, in a small function that captures the encoder, could be any.
@@ -139,23 +146,28 @@ export function slotMismatches(source: string, swift: boolean, functions: readon
       for (const [i, begin] of begins.entries()) {
         const end = Math.min(begins[i + 1] ?? fn.end, inside.find((c) => c.at > begin && c.name === 'endEncoding')?.at ?? fn.end);
         const here = inside.filter((c) => begin < c.at && c.at < end);
-        if (handedOn(code, on, begin, end, functions)) continue;
-        const states = here.filter((c) => c.sets);
+        if (/^[ \t]*#[ \t]*(?:if|else)/m.test(code.slice(begin, end)) || handedOn(code, on, begin, end, functions)) continue;
+        const states = here.flatMap((c) => (c.sets === undefined ? [] : [{ ...c, shaders: c.sets && !isParameter(c.sets, c.at) ? pipeline(c.sets, c.at) : null }]));
+        /** What any pipeline of this encoder has. Null: one of them isn't known, so nothing set can be called too many. */
+        const wanted = (stage: Stage): Set<string> | null => {
+          const all = states.map((s) => { const name = s.shaders?.get(stage); return name ? shader(name)?.slots?.has : s.shaders?.size ? new Set<string>() : undefined; });
+          return all.every((x) => x) ? new Set(all.flatMap((x) => [...x!])) : null;
+        };
         const ran = (from: number, to: number) => /\b(?:dispatch(?!_)\w*|draw(?:Indexed)?(?:Primitives|Patches|MeshThread\w*))\b/i.test(code.slice(from, to));
         for (const [k, state] of states.entries()) {
           const until = states[k + 1]?.at ?? end;
           // `if (small) set one pipeline, else another`: which of the two runs isn't known.
           if (!ran(state.at, until) || (k > 0 && !ran(states[k - 1]!.at, state.at))) continue;
-          const shaders = state.sets && !isParameter(state.sets, state.at) ? pipeline(state.sets, state.at) : null;
-          if (!shaders) continue;
-          // What was set stays set when the pipeline changes, so only this one's own can be too many.
+          // What was set stays set when the pipeline changes.
           const set = here.filter((c) => c.slot && c.at < until);
-          for (const [stage, name] of shaders) {
+          for (const [stage, name] of state.shaders ?? []) {
             const to = shader(name);
             if (!to?.slots || (stage === 'compute') !== (state.name === 'setComputePipelineState')) continue;
             const { has, optional, stageIn } = to.slots;
             const mine = set.filter((c) => c.stage === stage);
-            const extra = mine.filter((c) => c.at > state.at && !has.has(c.slot!) && !(stageIn && c.slot!.startsWith('buffer'))).map((c) => c.slot!);
+            const any = wanted(stage);
+            // What a vertex is made of comes from buffers too, whose numbers are in the pipeline's description.
+            const extra = !any ? [] : mine.filter((c) => c.at > state.at && !any.has(c.slot!) && !(stageIn && stage !== 'fragment' && c.slot!.startsWith('buffer'))).map((c) => c.slot!);
             const unset = [...has].filter((s) => !optional.has(s) && !mine.some((c) => c.slot === s));
             if (extra.length || unset.length) out.push({ shader: to.id, at: state.at, extra: [...new Set(extra)], unset });
           }
@@ -190,7 +202,8 @@ function assignments(code: string, swift: boolean, functions: readonly Span[]): 
   }
   for (const m of code.matchAll(/\b([A-Za-z_]\w*)(?:\.(vertexFunction|fragmentFunction))?(?:[ \t]*:[ \t]*[\w.()<>][\w.()<> \t]{0,80}[?!]?)?[ \t]*=(?!=)[ \t]*/g)) {
     // After a type or `let`, and not after `p->`, a bracket or the end of another statement.
-    const declared = !m[2] && /[\w>*&][ \t]+[*&]?$/.test(code.slice(Math.max(0, m.index - 20), m.index));
+    const before = code.slice(Math.max(0, m.index - 20), m.index);
+    const declared = !m[2] && /[\w>*&][ \t]+[*&]?$/.test(before) && !/\b(?:else|do|return|case|in|try|await|then)[ \t]+$/.test(before);
     put(m[1]!, { at: m.index, member: m[2], value: valueAt(m.index + m[0].length), declared });
   }
   return out;
@@ -225,11 +238,18 @@ function encoderCalls(code: string): EncoderCall[] {
   return out;
 }
 
-/** Whether the encoder is given to code that could set more on it: anything but a function of this file that sets nothing. */
-function handedOn(code: string, on: string, from: number, to: number, functions: readonly Span[]): boolean {
+/**
+ * Whether code that isn't seen here could set more on the encoder: a method the app added to it, or anything it is given
+ * to but a function of this file that sets nothing.
+ */
+function handedOn(code: string, on: string, from: number, to: number, functions: readonly Span[], depth = 0): boolean {
   for (const m of code.slice(from, to).matchAll(new RegExp(`\\b${on}\\b`, 'g'))) {
     const at = from + m.index;
-    if (/^\s*(?:[?!]?\.|->)/.test(code.slice(at + on.length, at + on.length + 20)) || /\[\s*(?:\w+(?:\.|->))*$/.test(code.slice(Math.max(0, at - 60), at))) continue;
+    const after = code.slice(at + on.length, at + on.length + 80);
+    const message = /\[\s*(?:\w+(?:\.|->))*$/.test(code.slice(Math.max(0, at - 60), at));
+    const method = (message ? /^\s+(\w+)/ : /^\s*(?:[?!]?\.|->)\s*(\w+)/).exec(after)?.[1];
+    if (method && (HARMLESS.test(method) || BINDS.test(method))) continue;
+    if (method || message) return true;
     if (/=\s*$/.test(code.slice(Math.max(0, at - 20), at))) return true; // by another name
     let depth = 0;
     let i = at - 1;
@@ -241,7 +261,14 @@ function handedOn(code: string, on: string, from: number, to: number, functions:
     const called = code[i] === '(' ? /([A-Za-z_]\w*)\s*$/.exec(code.slice(Math.max(from, i - 80), i))?.[1] : undefined;
     if (called && /^(?:if|while|guard|switch|return)$/.test(called)) continue;
     const bodies = called ? functions.filter((f) => bare(f.name) === called) : [];
-    if (!bodies.length || bodies.some((f) => BINDS.test(code.slice(f.start, f.end)) || /PipelineState\b/.test(code.slice(f.start, f.end)))) return true;
+    if (!bodies.length || depth > 3 || bodies.some((f) => setsMore(code, f, functions, depth + 1))) return true;
   }
   return false;
+}
+/** Whether a function sets anything on the encoder it is given, or leaves that open. */
+function setsMore(code: string, f: Span, functions: readonly Span[], depth: number): boolean {
+  const text = code.slice(f.start, f.end);
+  const header = text.split('{', 1)[0]!;
+  const given = [...header.matchAll(/CommandEncoder\b[\s>*&?!)]*(\w+)\s*(?=[,)])|(\w+)\s*:[^,:]*CommandEncoder\b/g)].map((m) => m[1] ?? m[2]!);
+  return given.length !== 1 || BINDS.test(text) || /PipelineState\b/.test(text.slice(header.length)) || handedOn(code, given[0]!, f.start + header.length, f.end, functions, depth);
 }
