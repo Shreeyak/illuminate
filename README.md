@@ -12,7 +12,9 @@ agent just changed.
 *A real map of a small demo app (a clinic's patient system). The red dashed arrow is a bug illuminate found: the app
 announces that a patient converted, and nothing is listening, so the welcome email never goes out.*
 
-[Install](#install) it in Claude Code or Codex, then [use it](#use-it).
+This is a fork of [johnz4021/illuminate](https://github.com/johnz4021/illuminate) that also reads Swift, C, C++,
+Objective-C and Metal. It runs in Claude Code; for Codex, use the original. [Install](#install) it, then
+[use it](#use-it).
 
 ## What you can ask
 
@@ -64,30 +66,31 @@ the map and illuminate marks which proposed parts are now in the code.
 
 ## Install
 
-You need Claude Code (2.1.275 or later) or Codex, and Node 20.19 or later. There's no API key to set up: illuminate
-uses your agent's own session and sign-in.
+You need git, Claude Code 2.1.275 or later, and Node 20.19 or later with npm. There's no API key to set up: illuminate
+uses your Claude Code session and sign-in.
 
-On Linux, checking C, C++ or Objective-C calls with the compiler also needs clang and its library, `libclang`
-(Ubuntu: `sudo apt install clang libclang-dev`). Swift isn't needed for it.
+Having the compiler check calls is optional, and needs more:
 
-**Have your agent install it.** Paste this into Claude Code or Codex:
+- **On a Mac:** Xcode. For Metal shaders, also its Metal compiler: `xcodebuild -downloadComponent MetalToolchain`.
+- **On Linux:** for C, C++ and Objective-C, clang and its library, `libclang` (Ubuntu:
+  `sudo apt install clang libclang-dev`). For Swift packages, a Swift toolchain from swift.org or swiftly.
 
-```
-Install illuminate for me by following https://raw.githubusercontent.com/johnz4021/illuminate/main/INSTALL.md
-```
-
-**Or install it yourself**, in a terminal:
+In a terminal, in the folder where you want to keep the clone:
 
 ```
-# Claude Code
-claude plugin install illuminate --marketplace johnz4021/illuminate
-
-# Codex
-codex plugin marketplace add johnz4021/illuminate
-codex plugin add illuminate@illuminate
+git clone https://github.com/Shreeyak/illuminate.git
+cd illuminate
+npm ci && npm run build
+claude plugin marketplace add "$PWD"
+claude plugin install illuminate@illuminate
 ```
 
-Then restart your agent. If something goes wrong, see [If it doesn't work](INSTALL.md#if-it-doesnt-work).
+Then restart Claude Code. `claude plugin list` shows illuminate enabled, with the clone's folder after "Read from:".
+The plugin runs from the clone, so keep it. Adding the marketplace by its GitHub name doesn't work, because that copy
+isn't built.
+
+The original installs without a clone, in Claude Code or Codex: follow
+[its README](https://github.com/johnz4021/illuminate#install). [INSTALL.md](INSTALL.md) here is also for the original.
 
 ## Use it
 
@@ -138,18 +141,13 @@ and listens only on your own machine.
 
 ## Updating
 
-- **Claude Code:** turn on auto-update once and it keeps illuminate current by itself: `/plugin`, then
-  **Marketplaces**, **illuminate**, **Enable auto-update**, and restart Claude Code when it says "Plugin updated". Or
-  update by hand (or ask Claude to), then restart: `claude plugin marketplace update illuminate` and
-  `claude plugin update illuminate@illuminate`.
-- **Codex:** `codex plugin marketplace upgrade`, then restart Codex.
-- **Added without the plugin** (`claude mcp add` or `codex mcp add`, see
-  [Without the plugin](docs/details.md#without-the-plugin)): restarting your agent gets the newest version if the
-  command uses `@johnz4021/illuminate@latest`.
+In the clone, then restart Claude Code:
 
-When a newer version is out, illuminate mentions it with your first map, at most once a day. To find out, it asks npm
-for the version numbers of `@johnz4021/illuminate` and sends nothing else. Set `ILLUMINATE_NO_UPDATE_CHECK=1` to
-turn that off.
+```
+git pull && npm ci && npm run build
+```
+
+Run from a clone, illuminate doesn't look for newer versions by itself.
 
 ## More
 
